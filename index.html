@@ -203,6 +203,10 @@
         </div>
         <p class="hint" style="margin-top:6px;">키 저장 후 "목록 불러오기"를 누르면 내 계정에서 쓸 수 있는 최신 모델을 가져옵니다.</p>
       </div>
+      <div class="field">
+        <label>TTS 모델 (✨ AI 원어민 듣기)</label>
+        <input type="text" id="inpTtsModel" placeholder="gemini-3.1-flash-tts-preview">
+      </div>
       <button class="primary" id="btnSaveSettings">저장</button>
       <span class="hint" id="saveMsg" style="margin-left:10px;"></span>
     </div>
@@ -256,7 +260,22 @@
           <option value="0.75">0.75x</option>
           <option value="1" selected>1.0x</option>
         </select>
-        <button id="btnTts">🔊 TTS로 듣기</button>
+      </div>
+
+      <div class="controls">
+        <button class="primary" id="btnAiTts">✨ AI 원어민 듣기</button>
+        <select id="selVoice" style="width:auto;">
+          <option value="Kore">👩 여성 (Kore)</option>
+          <option value="Leda">👩 여성 (Leda)</option>
+          <option value="Puck">👨 남성 (Puck)</option>
+          <option value="Charon">👨 남성 (Charon)</option>
+        </select>
+        <select id="selTtsMode" style="width:auto;">
+          <option value="natural">🗣 자연스럽게</option>
+          <option value="slow">🐢 천천히 (학습용)</option>
+          <option value="expressive">🎭 감정 살려서</option>
+        </select>
+        <button class="ghost" id="btnTts">브라우저 TTS</button>
       </div>
 
       <div class="adjust">
@@ -342,10 +361,12 @@ const DEFAULT_MODELS = ['gemini-3.6-flash', 'gemini-3.6-pro'];
   const list = LS.get('es_modelList', null);
   if(list && list.every(n => /gemini-2\.5|gemini-2\.0|gemini-1\./.test(n))) LS.del('es_modelList');
 })();
+const DEFAULT_TTS_MODEL = 'gemini-3.1-flash-tts-preview';
 function loadSettingsUI(){
   $('inpApiKey').value = LS.get('es_apiKey', '');
   const saved = LS.get('es_model', DEFAULT_MODELS[0]);
   fillModelSelect(LS.get('es_modelList', DEFAULT_MODELS), saved);
+  $('inpTtsModel').value = LS.get('es_ttsModel', DEFAULT_TTS_MODEL);
 }
 function fillModelSelect(models, selected){
   const sel = $('selModel');
@@ -366,6 +387,7 @@ $('btnToggleKey').onclick = () => {
 $('btnSaveSettings').onclick = () => {
   LS.set('es_apiKey', $('inpApiKey').value.trim());
   LS.set('es_model', $('selModel').value);
+  LS.set('es_ttsModel', $('inpTtsModel').value.trim() || DEFAULT_TTS_MODEL);
   $('saveMsg').textContent = '저장되었습니다 ✓';
   setTimeout(()=> $('saveMsg').textContent = '', 2500);
 };
@@ -713,8 +735,90 @@ document.querySelectorAll('[data-adj]').forEach(b => {
 });
 
 // ---------- TTS ----------
-let ttsUtter = null;
-function stopTts(){ try{ speechSynthesis.cancel(); }catch(e){} }
+let ttsUtter = null, aiAudio = null;
+function stopTts(){
+  try{ speechSynthesis.cancel(); }catch(e){}
+  if(aiAudio){ try{ aiAudio.pause(); }catch(e){} aiAudio = null; }
+}
+
+// ---------- Gemini AI 음성 ----------
+const TTS_STYLES = {
+  natural: 'Say this in natural, conversational American English, as if talking to a friend. Do not sound like a narrator:',
+  slow: 'Read slowly and clearly for an English learner, but preserve natural linking and intonation:',
+  expressive: 'Read with natural emotion and expressive intonation, like a native speaker in a real conversation:'
+};
+function pcm16ToWavBlob(base64, sampleRate){
+  const bin = atob(base64);
+  const pcm = new Uint8Array(bin.length);
+  for(let i = 0; i < bin.length; i++) pcm[i] = bin.charCodeAt(i);
+  const header = new ArrayBuffer(44);
+  const v = new DataView(header);
+  const writeStr = (off, s) => { for(let i = 0; i < s.length; i++) v.setUint8(off + i, s.charCodeAt(i)); };
+  writeStr(0, 'RIFF'); v.setUint32(4, 36 + pcm.length, true); writeStr(8, 'WAVE');
+  writeStr(12, 'fmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, sampleRate, true); v.setUint32(28, sampleRate * 2, true);
+  v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+  writeStr(36, 'data'); v.setUint32(40, pcm.length, true);
+  return new Blob([header, pcm], { type: 'audio/wav' });
+}
+async function ttsCacheGet(key){
+  try{
+    const d = await openDb();
+    return await txDone(d.transaction('tts').objectStore('tts').get(key));
+  }catch(e){ return null; }
+}
+async function ttsCachePut(key, blob){
+  try{
+    const d = await openDb();
+    await txDone(d.transaction('tts', 'readwrite').objectStore('tts').put(blob, key));
+  }catch(e){}
+}
+async function fetchGeminiTts(text, voice, mode){
+  const key = LS.get('es_apiKey', '');
+  if(!key) throw new Error('설정에서 API 키를 먼저 입력해 주세요.');
+  const model = LS.get('es_ttsModel', DEFAULT_TTS_MODEL);
+  const body = {
+    contents: [{ parts: [{ text: TTS_STYLES[mode] + '\n' + text }] }],
+    generationConfig: {
+      responseModalities: ['AUDIO'],
+      speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } }
+    }
+  };
+  const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key)}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+  });
+  const data = await r.json();
+  if(!r.ok) throw new Error(data.error && data.error.message ? data.error.message : 'HTTP ' + r.status);
+  const part = data.candidates && data.candidates[0] && data.candidates[0].content
+    && data.candidates[0].content.parts && data.candidates[0].content.parts.find(p => p.inlineData);
+  if(!part) throw new Error('음성이 생성되지 않았습니다.');
+  const rateMatch = (part.inlineData.mimeType || '').match(/rate=(\d+)/);
+  return pcm16ToWavBlob(part.inlineData.data, rateMatch ? parseInt(rateMatch[1]) : 24000);
+}
+$('btnAiTts').onclick = async () => {
+  stopTts(); stopSegment();
+  const text = curSent().english;
+  const voice = $('selVoice').value;
+  const mode = $('selTtsMode').value;
+  const cacheKey = LS.get('es_ttsModel', DEFAULT_TTS_MODEL) + '|' + voice + '|' + mode + '|' + text;
+  const btn = $('btnAiTts');
+  try{
+    let blob = await ttsCacheGet(cacheKey);
+    if(!blob){
+      btn.disabled = true;
+      btn.textContent = '✨ 생성 중...';
+      blob = await fetchGeminiTts(text, voice, mode);
+      await ttsCachePut(cacheKey, blob);
+    }
+    aiAudio = new Audio(URL.createObjectURL(blob));
+    aiAudio.play();
+  }catch(e){
+    alert('AI 음성 생성 실패: ' + e.message);
+  }finally{
+    btn.disabled = false;
+    btn.textContent = '✨ AI 원어민 듣기';
+  }
+};
 $('btnTts').onclick = () => {
   stopTts();
   const u = new SpeechSynthesisUtterance(curSent().english);
@@ -732,12 +836,17 @@ let db = null;
 function openDb(){
   return new Promise((res, rej) => {
     if(db) return res(db);
-    const req = indexedDB.open('es_recordings', 1);
+    const req = indexedDB.open('es_recordings', 2);
     req.onupgradeneeded = () => {
       const d = req.result;
-      const store = d.createObjectStore('recs', { keyPath: 'key' });
-      store.createIndex('bySent', ['lessonId', 'sentId']);
-      store.createIndex('byLesson', 'lessonId');
+      if(!d.objectStoreNames.contains('recs')){
+        const store = d.createObjectStore('recs', { keyPath: 'key' });
+        store.createIndex('bySent', ['lessonId', 'sentId']);
+        store.createIndex('byLesson', 'lessonId');
+      }
+      if(!d.objectStoreNames.contains('tts')){
+        d.createObjectStore('tts'); // key: model|voice|mode|text → wav Blob
+      }
     };
     req.onsuccess = () => { db = req.result; res(db); };
     req.onerror = () => rej(req.error);
