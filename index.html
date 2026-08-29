@@ -1,0 +1,949 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>English Study — YouTube 문장 학습</title>
+<style>
+  :root{
+    --bg:#f6f7fb; --card:#ffffff; --ink:#1c2333; --sub:#5b6478;
+    --accent:#3b5bfd; --accent-soft:#eef1ff; --line:#e4e7f0;
+    --green:#16a06a; --red:#e5484d; --amber:#c98a04;
+    --radius:14px; --shadow:0 1px 3px rgba(20,30,60,.07), 0 8px 24px rgba(20,30,60,.05);
+  }
+  *{box-sizing:border-box; margin:0; padding:0;}
+  body{
+    font-family:-apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Pretendard","Segoe UI",sans-serif;
+    background:var(--bg); color:var(--ink); line-height:1.55; min-height:100vh;
+  }
+  .app{display:flex; min-height:100vh; align-items:stretch;}
+  .wrap{flex:1; min-width:0; max-width:760px; margin:0 auto; padding:20px 16px 80px;}
+  .brand{font-size:20px; font-weight:800; letter-spacing:-.3px;}
+  .brand span{color:var(--accent);}
+  /* sidebar */
+  .sidebar{
+    width:268px; flex-shrink:0; background:#fff; border-right:1px solid var(--line);
+    padding:18px 12px 14px; display:flex; flex-direction:column; gap:10px;
+    position:sticky; top:0; height:100vh; overflow:hidden;
+  }
+  .sidebar .brand{padding:0 6px 4px;}
+  .nav-label{font-size:11.5px; font-weight:700; color:#9aa1b4; letter-spacing:.5px; padding:6px 6px 2px;}
+  .nav-lessons{flex:1; overflow-y:auto; display:flex; flex-direction:column; gap:2px;}
+  .nav-item{display:flex; align-items:center; gap:9px; padding:7px 8px; border-radius:10px; cursor:pointer; font-size:13px;}
+  .nav-item:hover{background:var(--accent-soft);}
+  .nav-item.active{background:var(--accent-soft); outline:1.5px solid #c3cfff;}
+  .nav-thumb{width:54px; height:30px; border-radius:6px; object-fit:cover; background:#dde1ec; flex-shrink:0;}
+  .nav-meta{flex:1; min-width:0;}
+  .nav-title{font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;}
+  .nav-sub{font-size:11.5px; color:var(--sub);}
+  .nav-empty{font-size:12.5px; color:#9aa1b4; padding:8px 6px;}
+  .side-foot{border-top:1px solid var(--line); padding-top:10px; display:flex; gap:8px;}
+  .side-foot button{flex:1;}
+  .menu-btn{display:none;}
+  @media(max-width:900px){
+    .sidebar{
+      position:fixed; left:0; top:0; z-index:50; transform:translateX(-105%);
+      transition:transform .2s ease; box-shadow:var(--shadow);
+    }
+    .sidebar.open{transform:none;}
+    .menu-btn{
+      display:flex; align-items:center; justify-content:center;
+      position:fixed; left:12px; top:12px; z-index:60; width:40px; height:40px;
+      border-radius:10px; background:#fff; border:1px solid var(--line); box-shadow:var(--shadow);
+    }
+    .wrap{padding-top:60px;}
+  }
+  .view{display:none;}
+  .view.active{display:block;}
+  .card{
+    background:var(--card); border:1px solid var(--line); border-radius:var(--radius);
+    box-shadow:var(--shadow); padding:20px; margin-bottom:16px;
+  }
+  h2{font-size:16px; font-weight:700; margin-bottom:12px;}
+  .hint{font-size:13px; color:var(--sub);}
+  button{
+    font-family:inherit; font-size:14px; font-weight:600; border:none; cursor:pointer;
+    border-radius:10px; padding:10px 16px; background:var(--accent-soft); color:var(--accent);
+    transition:filter .15s;
+  }
+  button:hover{filter:brightness(.96);}
+  button:disabled{opacity:.45; cursor:default;}
+  button.primary{background:var(--accent); color:#fff;}
+  button.ghost{background:transparent; color:var(--sub); border:1px solid var(--line);}
+  button.danger{background:#fdeeee; color:var(--red);}
+  button.small{padding:6px 10px; font-size:12.5px; border-radius:8px;}
+  input[type=text], input[type=password], select{
+    font-family:inherit; font-size:14px; width:100%; padding:11px 12px;
+    border:1px solid var(--line); border-radius:10px; background:#fff; color:var(--ink);
+  }
+  input:focus, select:focus{outline:2px solid var(--accent); outline-offset:-1px;}
+  .row{display:flex; gap:8px; align-items:center;}
+  .row > input{flex:1;}
+  .field{margin-bottom:14px;}
+  .field label{display:block; font-size:13px; font-weight:600; margin-bottom:6px; color:var(--sub);}
+  /* lesson list */
+  .lesson-item{
+    display:flex; align-items:center; gap:12px; padding:14px 6px; border-bottom:1px solid var(--line);
+    cursor:pointer;
+  }
+  .lesson-item:last-child{border-bottom:none;}
+  .lesson-item:hover{background:var(--accent-soft); border-radius:10px;}
+  .lesson-thumb{
+    width:84px; height:47px; border-radius:8px; object-fit:cover; background:#dde1ec; flex-shrink:0;
+  }
+  .lesson-meta{flex:1; min-width:0;}
+  .lesson-title{font-weight:700; font-size:14.5px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;}
+  .lesson-sub{font-size:12.5px; color:var(--sub); margin-top:2px;}
+  .status-line{margin-top:10px; font-size:13.5px; color:var(--sub); display:none;}
+  .status-line.on{display:block;}
+  .spinner{
+    display:inline-block; width:14px; height:14px; border:2px solid var(--accent);
+    border-top-color:transparent; border-radius:50%; animation:spin .8s linear infinite;
+    vertical-align:-2px; margin-right:6px;
+  }
+  @keyframes spin{to{transform:rotate(360deg);}}
+  /* study view */
+  .topnav{display:flex; align-items:center; gap:10px; margin-bottom:14px;}
+  .topnav .title{flex:1; font-weight:700; font-size:15px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;}
+  .counter{font-size:13px; color:var(--sub); font-variant-numeric:tabular-nums;}
+  .player-box{
+    position:relative; width:100%; aspect-ratio:16/9; border-radius:var(--radius);
+    overflow:hidden; background:#000; margin-bottom:14px; box-shadow:var(--shadow);
+  }
+  .player-box iframe{position:absolute; inset:0; width:100%; height:100%;}
+  .sent-nav{display:flex; align-items:center; gap:10px; margin-bottom:12px;}
+  .sent-nav .spacer{flex:1; text-align:center;}
+  .english{font-size:21px; font-weight:700; letter-spacing:-.2px; margin-bottom:8px;}
+  .korean{font-size:15px; color:var(--sub); margin-bottom:14px;}
+  .korean.hidden-txt{filter:blur(6px); cursor:pointer;}
+  .chips{display:flex; flex-wrap:wrap; gap:6px; margin-bottom:12px;}
+  .chip{
+    background:var(--accent-soft); color:var(--accent); font-size:12.5px; font-weight:600;
+    padding:4px 10px; border-radius:99px;
+  }
+  .chip b{font-weight:800;}
+  .note{
+    font-size:13.5px; background:#fdf7e8; border:1px solid #f0e3bd; color:#6b5615;
+    border-radius:10px; padding:8px 12px; margin-bottom:8px;
+  }
+  .note.pron{background:#eefaf4; border-color:#c9ecd9; color:#0e6b46;}
+  .controls{display:flex; flex-wrap:wrap; gap:8px; margin-top:14px;}
+  .divider{height:1px; background:var(--line); margin:16px 0;}
+  .adjust{display:flex; gap:6px; align-items:center; font-size:12.5px; color:var(--sub); flex-wrap:wrap; margin-top:10px;}
+  .timecode{font-variant-numeric:tabular-nums; font-size:12.5px; color:var(--sub);}
+  canvas.wave{width:100%; height:64px; background:#0f1424; border-radius:10px; display:block;}
+  .rec-list{margin-top:10px; display:flex; flex-direction:column; gap:6px;}
+  .rec-item{display:flex; align-items:center; gap:8px; font-size:13px; color:var(--sub);}
+  .rec-dot{color:var(--red); animation:blink 1s infinite;}
+  @keyframes blink{50%{opacity:.2;}}
+  .footer-note{font-size:12px; color:#9aa1b4; text-align:center; margin-top:24px;}
+  .badge{font-size:11px; font-weight:700; padding:2px 8px; border-radius:99px; background:var(--accent-soft); color:var(--accent);}
+  a{color:var(--accent);}
+</style>
+</head>
+<body>
+<button class="menu-btn" id="btnMenu" aria-label="메뉴">☰</button>
+
+<div class="app">
+
+<aside class="sidebar" id="sidebar">
+  <div class="brand">English <span>Study</span></div>
+  <button class="primary" id="btnNavNew">＋ 새 영상 추가</button>
+  <div class="nav-label">내 교재</div>
+  <div class="nav-lessons" id="navLessons"></div>
+  <div class="side-foot">
+    <button class="ghost small" id="btnGoSettings">⚙️ 설정</button>
+  </div>
+</aside>
+
+<div class="wrap">
+
+  <!-- ===== 목록 화면 ===== -->
+  <section class="view active" id="view-list">
+    <div class="card">
+      <h2>새 영상으로 교재 만들기</h2>
+      <div class="row">
+        <input type="text" id="inpUrl" placeholder="https://www.youtube.com/watch?v=..." >
+        <button class="primary" id="btnAnalyze">분석</button>
+      </div>
+      <p class="hint" style="margin-top:8px;">공개 YouTube 영상 주소를 넣으면 Gemini가 문장별 교재(해석·단어·구문)를 만듭니다.</p>
+      <div class="status-line" id="analyzeStatus"></div>
+    </div>
+
+    <div class="card">
+      <h2>내 교재</h2>
+      <div id="lessonList"></div>
+      <p class="hint" id="emptyHint">아직 교재가 없습니다. 위에서 영상을 추가하거나, <a href="#" id="btnSample">샘플 교재 불러오기</a>로 화면을 먼저 구경해 보세요.</p>
+    </div>
+
+    <p class="footer-note">데이터는 이 브라우저에만 저장됩니다 · 설정에서 백업(내보내기)을 잊지 마세요</p>
+  </section>
+
+  <!-- ===== 설정 화면 ===== -->
+  <section class="view" id="view-settings">
+    <div class="topnav">
+      <button class="ghost small" id="btnSettingsBack">← 돌아가기</button>
+      <div class="title">설정</div>
+    </div>
+
+    <div class="card">
+      <h2>Gemini API</h2>
+      <div class="field">
+        <label>API 키 <span class="hint">(이 브라우저에만 저장됩니다. 절대 다른 곳에 공유하지 마세요)</span></label>
+        <div class="row">
+          <input type="password" id="inpApiKey" placeholder="AIza...">
+          <button class="small ghost" id="btnToggleKey">보기</button>
+        </div>
+      </div>
+      <div class="field">
+        <label>모델</label>
+        <div class="row">
+          <select id="selModel"></select>
+          <button class="small" id="btnLoadModels">목록 불러오기</button>
+        </div>
+        <p class="hint" style="margin-top:6px;">키 저장 후 "목록 불러오기"를 누르면 내 계정에서 쓸 수 있는 최신 모델을 가져옵니다.</p>
+      </div>
+      <button class="primary" id="btnSaveSettings">저장</button>
+      <span class="hint" id="saveMsg" style="margin-left:10px;"></span>
+    </div>
+
+    <div class="card">
+      <h2>백업</h2>
+      <p class="hint" style="margin-bottom:10px;">교재·진도 전체를 JSON 파일 하나로 저장/복원합니다. (녹음 파일은 제외)</p>
+      <div class="row">
+        <button id="btnExport">📤 내보내기</button>
+        <button id="btnImport">📥 가져오기</button>
+        <input type="file" id="fileImport" accept=".json" style="display:none;">
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>저장 공간</h2>
+      <p class="hint" id="storageInfo">계산 중...</p>
+      <button class="danger small" id="btnClearRecs" style="margin-top:10px;">녹음 전체 삭제</button>
+    </div>
+  </section>
+
+  <!-- ===== 학습 화면 ===== -->
+  <section class="view" id="view-study">
+    <div class="topnav">
+      <button class="ghost small" id="btnStudyBack">← 목록</button>
+      <div class="title" id="studyTitle"></div>
+      <div class="counter" id="studyCounter"></div>
+    </div>
+
+    <div class="player-box"><div id="ytplayer"></div></div>
+
+    <div class="card">
+      <div class="sent-nav">
+        <button id="btnPrev">◀ 이전</button>
+        <div class="spacer timecode" id="segTime"></div>
+        <button id="btnNext">다음 ▶</button>
+      </div>
+
+      <div class="english" id="sentEnglish"></div>
+      <div class="korean hidden-txt" id="sentKorean" title="클릭하면 해석이 보입니다"></div>
+      <div class="chips" id="sentVocab"></div>
+      <div class="note" id="sentExpr" style="display:none;"></div>
+      <div class="note pron" id="sentPron" style="display:none;"></div>
+
+      <div class="controls">
+        <button class="primary" id="btnPlaySeg">▶ 원문 듣기</button>
+        <button id="btnRepeat3">🔁 3회 반복</button>
+        <button id="btnStopSeg">⏹ 정지</button>
+        <select id="selRate" style="width:auto;">
+          <option value="0.5">0.5x</option>
+          <option value="0.75">0.75x</option>
+          <option value="1" selected>1.0x</option>
+        </select>
+        <button id="btnTts">🔊 TTS로 듣기</button>
+      </div>
+
+      <div class="adjust">
+        구간 미세조정 —
+        시작 <button class="small ghost" data-adj="start:-0.5">−0.5s</button><button class="small ghost" data-adj="start:0.5">+0.5s</button>
+        &nbsp;끝 <button class="small ghost" data-adj="end:-0.5">−0.5s</button><button class="small ghost" data-adj="end:0.5">+0.5s</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>🎤 내 발음 녹음</h2>
+      <div class="controls" style="margin-top:0; margin-bottom:12px;">
+        <button class="primary" id="btnRec">● 녹음 시작</button>
+        <span id="recStatus" class="hint"></span>
+      </div>
+      <canvas class="wave" id="waveCanvas" width="720" height="64"></canvas>
+      <div class="rec-list" id="recList"></div>
+      <p class="hint" style="margin-top:8px;">문장당 최근 3개까지 자동 보관됩니다.</p>
+    </div>
+  </section>
+
+</div><!-- /.wrap -->
+</div><!-- /.app -->
+
+<script>
+/* =====================================================
+   English Study — 1차 초안
+   저장: localStorage(교재/진도/설정) + IndexedDB(녹음)
+   ===================================================== */
+
+const $ = (id) => document.getElementById(id);
+const LS = {
+  get(k, d){ try{ const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; }catch(e){ return d; } },
+  set(k, v){ localStorage.setItem(k, JSON.stringify(v)); },
+  del(k){ localStorage.removeItem(k); }
+};
+
+// ---------- 뷰 전환 ----------
+function showView(name){
+  document.querySelectorAll('.view').forEach(v => v.classList.remove('active'));
+  $('view-' + name).classList.add('active');
+  if(name === 'settings') refreshStorageInfo();
+  if(name !== 'study'){ stopSegment(); stopTts(); if(recorder && recorder.state === 'recording') stopRecording(); }
+}
+$('btnGoSettings').onclick = () => { showView('settings'); closeSidebarMobile(); renderSidebar(); };
+$('btnSettingsBack').onclick = () => { showView('list'); renderSidebar(); };
+$('btnStudyBack').onclick = () => { showView('list'); renderLessonList(); renderSidebar(); };
+$('btnNavNew').onclick = () => { showView('list'); renderLessonList(); renderSidebar(); closeSidebarMobile(); };
+$('btnMenu').onclick = () => $('sidebar').classList.toggle('open');
+function closeSidebarMobile(){ $('sidebar').classList.remove('open'); }
+
+// ---------- 사이드바 ----------
+function renderSidebar(){
+  const box = $('navLessons');
+  box.innerHTML = '';
+  const list = getLessons();
+  if(!list.length){
+    box.innerHTML = '<div class="nav-empty">아직 교재가 없습니다</div>';
+    return;
+  }
+  const activeId = document.getElementById('view-study').classList.contains('active') && curLesson ? curLesson.id : null;
+  list.forEach(l => {
+    const div = document.createElement('div');
+    div.className = 'nav-item' + (l.id === activeId ? ' active' : '');
+    const prog = getProgress(l.id);
+    div.innerHTML = `
+      <img class="nav-thumb" src="https://i.ytimg.com/vi/${l.videoId}/mqdefault.jpg" alt="">
+      <div class="nav-meta">
+        <div class="nav-title">${escapeHtml(l.title)}</div>
+        <div class="nav-sub">${Math.min((prog.idx||0)+1, l.count)}/${l.count}문장</div>
+      </div>`;
+    div.onclick = () => { openStudy(l.id); closeSidebarMobile(); };
+    box.appendChild(div);
+  });
+}
+
+// ---------- 설정 ----------
+const DEFAULT_MODELS = ['gemini-3.6-flash', 'gemini-3.6-pro'];
+// 구버전 모델명이 저장되어 있으면 최신 기본값으로 교체
+(function migrateModel(){
+  const m = LS.get('es_model', '');
+  if(/gemini-2\.5|gemini-2\.0|gemini-1\./.test(m)) LS.set('es_model', DEFAULT_MODELS[0]);
+  const list = LS.get('es_modelList', null);
+  if(list && list.every(n => /gemini-2\.5|gemini-2\.0|gemini-1\./.test(n))) LS.del('es_modelList');
+})();
+function loadSettingsUI(){
+  $('inpApiKey').value = LS.get('es_apiKey', '');
+  const saved = LS.get('es_model', DEFAULT_MODELS[0]);
+  fillModelSelect(LS.get('es_modelList', DEFAULT_MODELS), saved);
+}
+function fillModelSelect(models, selected){
+  const sel = $('selModel');
+  sel.innerHTML = '';
+  const list = [...new Set([...(models||[]), selected])].filter(Boolean);
+  list.forEach(m => {
+    const o = document.createElement('option');
+    o.value = m; o.textContent = m;
+    if(m === selected) o.selected = true;
+    sel.appendChild(o);
+  });
+}
+$('btnToggleKey').onclick = () => {
+  const i = $('inpApiKey');
+  i.type = i.type === 'password' ? 'text' : 'password';
+  $('btnToggleKey').textContent = i.type === 'password' ? '보기' : '숨기기';
+};
+$('btnSaveSettings').onclick = () => {
+  LS.set('es_apiKey', $('inpApiKey').value.trim());
+  LS.set('es_model', $('selModel').value);
+  $('saveMsg').textContent = '저장되었습니다 ✓';
+  setTimeout(()=> $('saveMsg').textContent = '', 2500);
+};
+$('btnLoadModels').onclick = async () => {
+  const key = $('inpApiKey').value.trim();
+  if(!key){ alert('먼저 API 키를 입력하세요.'); return; }
+  $('btnLoadModels').disabled = true;
+  try{
+    const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=100&key=' + encodeURIComponent(key));
+    if(!r.ok) throw new Error('HTTP ' + r.status);
+    const data = await r.json();
+    const models = (data.models || [])
+      .filter(m => (m.supportedGenerationMethods||[]).includes('generateContent'))
+      .map(m => m.name.replace('models/',''))
+      .filter(n => !/embedding|aqa|imagen|veo|image|tts|live|audio|transcribe/i.test(n));
+    if(models.length){
+      LS.set('es_modelList', models);
+      fillModelSelect(models, $('selModel').value);
+      $('saveMsg').textContent = models.length + '개 모델을 불러왔습니다';
+      setTimeout(()=> $('saveMsg').textContent = '', 3000);
+    }
+  }catch(e){
+    alert('모델 목록을 가져오지 못했습니다: ' + e.message + '\nAPI 키를 확인해 주세요.');
+  }finally{
+    $('btnLoadModels').disabled = false;
+  }
+};
+
+// ---------- 교재 데이터 ----------
+function getLessons(){ return LS.get('es_lessons', []); }
+function saveLessonIndex(list){ LS.set('es_lessons', list); }
+function getLesson(id){ return LS.get('es_lesson_' + id, null); }
+function saveLesson(lesson){
+  LS.set('es_lesson_' + lesson.id, lesson);
+  const list = getLessons().filter(l => l.id !== lesson.id);
+  list.unshift({ id: lesson.id, title: lesson.title, videoId: lesson.videoId, createdAt: lesson.createdAt, count: lesson.sentences.length });
+  saveLessonIndex(list);
+}
+function deleteLesson(id){
+  LS.del('es_lesson_' + id);
+  LS.del('es_progress_' + id);
+  saveLessonIndex(getLessons().filter(l => l.id !== id));
+  deleteRecordingsByLesson(id);
+}
+function getProgress(id){ return LS.get('es_progress_' + id, { idx: 0 }); }
+function saveProgress(id, p){ LS.set('es_progress_' + id, p); }
+
+function renderLessonList(){
+  const list = getLessons();
+  const box = $('lessonList');
+  box.innerHTML = '';
+  $('emptyHint').style.display = list.length ? 'none' : 'block';
+  list.forEach(l => {
+    const div = document.createElement('div');
+    div.className = 'lesson-item';
+    const prog = getProgress(l.id);
+    div.innerHTML = `
+      <img class="lesson-thumb" src="https://i.ytimg.com/vi/${l.videoId}/mqdefault.jpg" alt="">
+      <div class="lesson-meta">
+        <div class="lesson-title">${escapeHtml(l.title)}</div>
+        <div class="lesson-sub">${l.count}문장 · 진도 ${Math.min(prog.idx+1, l.count)}/${l.count}</div>
+      </div>
+      <button class="ghost small btn-del" title="삭제">🗑</button>`;
+    div.querySelector('.btn-del').onclick = (e) => {
+      e.stopPropagation();
+      if(confirm('이 교재를 삭제할까요? (녹음도 함께 삭제됩니다)')) { deleteLesson(l.id); renderLessonList(); renderSidebar(); }
+    };
+    div.onclick = () => openStudy(l.id);
+    box.appendChild(div);
+  });
+}
+function escapeHtml(s){ return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+
+// ---------- YouTube URL 파싱 ----------
+function extractVideoId(url){
+  const m = String(url).match(/(?:youtube\.com\/(?:watch\?.*v=|shorts\/|embed\/)|youtu\.be\/)([A-Za-z0-9_-]{11})/);
+  return m ? m[1] : null;
+}
+
+// ---------- Gemini 분석 ----------
+const ANALYZE_PROMPT = `You are creating study material for a Korean learner of English from this YouTube video.
+
+Watch/listen to the video and produce the transcript split into natural spoken sentences.
+For EVERY sentence in the video, provide:
+- start / end time in seconds (as precise as possible, matching when the sentence is actually spoken)
+- english: the exact sentence as spoken
+- korean: natural Korean translation (자연스러운 한국어)
+- vocabulary: 0-4 key words/phrases with concise Korean meanings (only genuinely useful ones)
+- expression: one key grammar pattern or expression used, explained briefly in Korean (empty string if none)
+- pronunciation: one pronunciation/linking/rhythm tip in Korean (empty string if none)
+
+Cover the whole video in order. Do not skip sentences. Also provide a short title for the lesson.`;
+
+const RESPONSE_SCHEMA = {
+  type: "OBJECT",
+  properties: {
+    title: { type: "STRING" },
+    sentences: {
+      type: "ARRAY",
+      items: {
+        type: "OBJECT",
+        properties: {
+          start: { type: "NUMBER" },
+          end: { type: "NUMBER" },
+          english: { type: "STRING" },
+          korean: { type: "STRING" },
+          vocabulary: {
+            type: "ARRAY",
+            items: {
+              type: "OBJECT",
+              properties: { phrase: { type: "STRING" }, meaning: { type: "STRING" } },
+              required: ["phrase", "meaning"]
+            }
+          },
+          expression: { type: "STRING" },
+          pronunciation: { type: "STRING" }
+        },
+        required: ["start", "end", "english", "korean"]
+      }
+    }
+  },
+  required: ["title", "sentences"]
+};
+
+function setAnalyzeStatus(html){
+  const el = $('analyzeStatus');
+  el.classList.toggle('on', !!html);
+  el.innerHTML = html || '';
+}
+
+$('btnAnalyze').onclick = async () => {
+  const url = $('inpUrl').value.trim();
+  const videoId = extractVideoId(url);
+  if(!videoId){ alert('올바른 YouTube 주소가 아닙니다.'); return; }
+  const key = LS.get('es_apiKey', '');
+  if(!key){ alert('먼저 설정에서 Gemini API 키를 입력해 주세요.'); showView('settings'); return; }
+  const model = LS.get('es_model', DEFAULT_MODELS[0]);
+
+  $('btnAnalyze').disabled = true;
+  setAnalyzeStatus('<span class="spinner"></span>Gemini가 영상을 분석하고 있습니다... (영상 길이에 따라 1~3분 걸릴 수 있어요)');
+  try{
+    const body = {
+      contents: [{
+        parts: [
+          { fileData: { fileUri: 'https://www.youtube.com/watch?v=' + videoId } },
+          { text: ANALYZE_PROMPT }
+        ]
+      }],
+      generationConfig: {
+        responseMimeType: 'application/json',
+        responseSchema: RESPONSE_SCHEMA,
+        maxOutputTokens: 65536
+      }
+    };
+    const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+    const data = await r.json();
+    if(!r.ok){
+      const msg = data.error && data.error.message ? data.error.message : ('HTTP ' + r.status);
+      throw new Error(msg);
+    }
+    const cand = data.candidates && data.candidates[0];
+    const text = cand && cand.content && cand.content.parts && cand.content.parts.map(p=>p.text||'').join('');
+    if(!text) throw new Error('모델 응답이 비어 있습니다. (finishReason: ' + (cand && cand.finishReason) + ')');
+    const parsed = JSON.parse(text);
+    if(!parsed.sentences || !parsed.sentences.length) throw new Error('문장을 추출하지 못했습니다.');
+
+    const lesson = {
+      id: videoId + '_' + Date.now().toString(36),
+      videoId,
+      title: parsed.title || url,
+      createdAt: new Date().toISOString(),
+      sentences: parsed.sentences.map((s, i) => ({ id: i + 1, ...s }))
+    };
+    saveLesson(lesson);
+    setAnalyzeStatus('');
+    $('inpUrl').value = '';
+    openStudy(lesson.id);
+  }catch(e){
+    console.error(e);
+    setAnalyzeStatus('⚠️ 분석 실패: ' + escapeHtml(e.message));
+  }finally{
+    $('btnAnalyze').disabled = false;
+  }
+};
+
+// ---------- 샘플 교재 ----------
+$('btnSample').onclick = (e) => {
+  e.preventDefault();
+  const lesson = {
+    id: 'sample_jobs',
+    videoId: 'UF8uR6Z6KLc',
+    title: '[샘플] Steve Jobs — Stanford 연설 (타임스탬프는 대략적입니다)',
+    createdAt: new Date().toISOString(),
+    sentences: [
+      { id:1, start:52, end:63, english:"Thank you. I'm honored to be with you today at your commencement from one of the finest universities in the world.",
+        korean:"감사합니다. 세계 최고의 대학 중 한 곳의 졸업식에 여러분과 함께하게 되어 영광입니다.",
+        vocabulary:[{phrase:"commencement",meaning:"졸업식"},{phrase:"be honored to",meaning:"~하게 되어 영광이다"}],
+        expression:"be honored to + 동사원형 — 격식 있는 자리에서 감사를 표현하는 정중한 패턴", pronunciation:"honored의 h 뒤 모음에 강세: AH-nərd" },
+      { id:2, start:63, end:68, english:"Truth be told, I never graduated from college.",
+        korean:"사실을 말하자면, 저는 대학을 졸업한 적이 없습니다.",
+        vocabulary:[{phrase:"truth be told",meaning:"사실대로 말하면"}],
+        expression:"truth be told — 솔직한 고백을 시작할 때 쓰는 관용 표현", pronunciation:"graduated의 -ed는 /ɪd/로 발음" },
+      { id:3, start:68, end:74, english:"This is the closest I've ever gotten to a college graduation.",
+        korean:"이것이 제가 대학 졸업식에 가장 가까이 와 본 순간입니다.",
+        vocabulary:[{phrase:"the closest I've ever gotten to",meaning:"내가 ~에 가장 가까이 가 본"}],
+        expression:"the + 최상급 + I've ever + p.p. — '지금껏 가장 ~한' 패턴", pronunciation:"gotten to가 '가튼투'처럼 연음됨" },
+      { id:4, start:74, end:80, english:"Today I want to tell you three stories from my life.",
+        korean:"오늘 저는 제 인생의 세 가지 이야기를 들려드리려 합니다.",
+        vocabulary:[],
+        expression:"want to → 구어에서는 wanna로 축약", pronunciation:"three의 th는 혀끝을 이 사이에" },
+      { id:5, start:80, end:86, english:"That's it. No big deal. Just three stories.",
+        korean:"그게 전부입니다. 대단한 건 아니에요. 그저 세 가지 이야기일 뿐입니다.",
+        vocabulary:[{phrase:"no big deal",meaning:"별거 아니다"}],
+        expression:"That's it — '그게 다예요'라는 마무리 표현", pronunciation:"짧은 문장 3개의 리듬을 살려 끊어 읽기" }
+    ]
+  };
+  saveLesson(lesson);
+  openStudy(lesson.id);
+};
+
+// ---------- 학습 화면 ----------
+let curLesson = null, curIdx = 0;
+let player = null, playerReady = false, segTimer = null, repeatLeft = 0;
+
+function openStudy(id){
+  const lesson = getLesson(id);
+  if(!lesson){ alert('교재를 찾을 수 없습니다.'); return; }
+  curLesson = lesson;
+  curIdx = Math.min(getProgress(id).idx || 0, lesson.sentences.length - 1);
+  $('studyTitle').textContent = lesson.title;
+  showView('study');
+  setupPlayer(lesson.videoId);
+  renderSentence();
+  renderSidebar();
+}
+
+function setupPlayer(videoId){
+  if(player && playerReady){
+    player.cueVideoById(videoId);
+    return;
+  }
+  if(window.YT && window.YT.Player){
+    createPlayer(videoId);
+  }else{
+    window._pendingVideoId = videoId;
+  }
+}
+function createPlayer(videoId){
+  player = new YT.Player('ytplayer', {
+    videoId,
+    playerVars: { rel: 0, playsinline: 1 },
+    events: {
+      onReady: () => { playerReady = true; }
+    }
+  });
+}
+// IFrame API 콜백
+window.onYouTubeIframeAPIReady = function(){
+  if(window._pendingVideoId) createPlayer(window._pendingVideoId);
+};
+
+function curSent(){ return curLesson.sentences[curIdx]; }
+
+function renderSentence(){
+  const s = curSent();
+  $('studyCounter').textContent = (curIdx + 1) + ' / ' + curLesson.sentences.length;
+  $('sentEnglish').textContent = s.english;
+  const ko = $('sentKorean');
+  ko.textContent = s.korean;
+  ko.classList.add('hidden-txt');
+  ko.onclick = () => ko.classList.remove('hidden-txt');
+  const vb = $('sentVocab');
+  vb.innerHTML = '';
+  (s.vocabulary || []).forEach(v => {
+    const c = document.createElement('span');
+    c.className = 'chip';
+    c.innerHTML = '<b>' + escapeHtml(v.phrase) + '</b> ' + escapeHtml(v.meaning);
+    vb.appendChild(c);
+  });
+  const ex = $('sentExpr');
+  ex.style.display = s.expression ? 'block' : 'none';
+  ex.textContent = s.expression ? '💡 ' + s.expression : '';
+  const pr = $('sentPron');
+  pr.style.display = s.pronunciation ? 'block' : 'none';
+  pr.textContent = s.pronunciation ? '🗣 ' + s.pronunciation : '';
+  $('segTime').textContent = fmtTime(s.start) + ' → ' + fmtTime(s.end);
+  stopSegment(); stopTts();
+  saveProgress(curLesson.id, { idx: curIdx });
+  renderRecList();
+  renderSidebar();
+}
+function fmtTime(t){
+  t = Math.max(0, t);
+  const m = Math.floor(t / 60), s = (t % 60).toFixed(1);
+  return m + ':' + String(s).padStart(4, '0');
+}
+$('btnPrev').onclick = () => { if(curIdx > 0){ curIdx--; renderSentence(); } };
+$('btnNext').onclick = () => { if(curIdx < curLesson.sentences.length - 1){ curIdx++; renderSentence(); } };
+
+// ---------- 구간 재생 ----------
+function playSegment(times){
+  if(!playerReady){ alert('플레이어가 아직 준비되지 않았습니다. 잠시 후 다시 시도해 주세요.'); return; }
+  const s = curSent();
+  repeatLeft = (times || 1) - 1;
+  player.setPlaybackRate(parseFloat($('selRate').value));
+  player.seekTo(s.start, true);
+  player.playVideo();
+  clearInterval(segTimer);
+  segTimer = setInterval(() => {
+    if(!playerReady) return;
+    const t = player.getCurrentTime();
+    if(t >= s.end){
+      if(repeatLeft > 0){
+        repeatLeft--;
+        player.seekTo(s.start, true);
+      }else{
+        player.pauseVideo();
+        clearInterval(segTimer);
+        segTimer = null;
+      }
+    }
+  }, 100);
+}
+function stopSegment(){
+  clearInterval(segTimer); segTimer = null; repeatLeft = 0;
+  if(player && playerReady){ try{ player.pauseVideo(); }catch(e){} }
+}
+$('btnPlaySeg').onclick = () => playSegment(1);
+$('btnRepeat3').onclick = () => playSegment(3);
+$('btnStopSeg').onclick = stopSegment;
+
+document.querySelectorAll('[data-adj]').forEach(b => {
+  b.onclick = () => {
+    const [which, delta] = b.dataset.adj.split(':');
+    const s = curSent();
+    s[which] = Math.max(0, +(s[which] + parseFloat(delta)).toFixed(1));
+    if(s.end <= s.start) s.end = s.start + 0.5;
+    saveLesson(curLesson);
+    $('segTime').textContent = fmtTime(s.start) + ' → ' + fmtTime(s.end);
+  };
+});
+
+// ---------- TTS ----------
+let ttsUtter = null;
+function stopTts(){ try{ speechSynthesis.cancel(); }catch(e){} }
+$('btnTts').onclick = () => {
+  stopTts();
+  const u = new SpeechSynthesisUtterance(curSent().english);
+  u.lang = 'en-US';
+  u.rate = parseFloat($('selRate').value);
+  const voices = speechSynthesis.getVoices().filter(v => v.lang.startsWith('en'));
+  const pref = voices.find(v => /Samantha|Google US English|Aaron|Karen/i.test(v.name)) || voices[0];
+  if(pref) u.voice = pref;
+  ttsUtter = u;
+  speechSynthesis.speak(u);
+};
+
+// ---------- IndexedDB (녹음) ----------
+let db = null;
+function openDb(){
+  return new Promise((res, rej) => {
+    if(db) return res(db);
+    const req = indexedDB.open('es_recordings', 1);
+    req.onupgradeneeded = () => {
+      const d = req.result;
+      const store = d.createObjectStore('recs', { keyPath: 'key' });
+      store.createIndex('bySent', ['lessonId', 'sentId']);
+      store.createIndex('byLesson', 'lessonId');
+    };
+    req.onsuccess = () => { db = req.result; res(db); };
+    req.onerror = () => rej(req.error);
+  });
+}
+async function saveRecording(blob){
+  const d = await openDb();
+  const key = curLesson.id + '_' + curIdx + '_' + Date.now();
+  const rec = { key, lessonId: curLesson.id, sentId: curIdx, blob, createdAt: Date.now() };
+  await txDone(d.transaction('recs', 'readwrite').objectStore('recs').put(rec));
+  // 최근 3개만 유지
+  const all = await getRecordings(curLesson.id, curIdx);
+  const excess = all.slice(0, Math.max(0, all.length - 3));
+  for(const r of excess){
+    await txDone(d.transaction('recs', 'readwrite').objectStore('recs').delete(r.key));
+  }
+}
+function txDone(req){
+  return new Promise((res, rej) => { req.onsuccess = () => res(req.result); req.onerror = () => rej(req.error); });
+}
+async function getRecordings(lessonId, sentId){
+  const d = await openDb();
+  return new Promise((res, rej) => {
+    const out = [];
+    const idx = d.transaction('recs').objectStore('recs').index('bySent');
+    const cur = idx.openCursor(IDBKeyRange.only([lessonId, sentId]));
+    cur.onsuccess = () => {
+      const c = cur.result;
+      if(c){ out.push(c.value); c.continue(); }
+      else res(out.sort((a,b) => a.createdAt - b.createdAt));
+    };
+    cur.onerror = () => rej(cur.error);
+  });
+}
+async function deleteRecordingsByLesson(lessonId){
+  try{
+    const d = await openDb();
+    const idx = d.transaction('recs', 'readwrite').objectStore('recs').index('byLesson');
+    const cur = idx.openCursor(IDBKeyRange.only(lessonId));
+    cur.onsuccess = () => { const c = cur.result; if(c){ c.delete(); c.continue(); } };
+  }catch(e){}
+}
+$('btnClearRecs').onclick = async () => {
+  if(!confirm('모든 녹음을 삭제할까요?')) return;
+  const d = await openDb();
+  await txDone(d.transaction('recs', 'readwrite').objectStore('recs').clear());
+  refreshStorageInfo();
+};
+
+// ---------- 녹음 ----------
+let recorder = null, recChunks = [], audioCtx = null, analyser = null, liveRAF = null, micStream = null;
+const waveCanvas = $('waveCanvas');
+const wctx = waveCanvas.getContext('2d');
+
+$('btnRec').onclick = async () => {
+  if(recorder && recorder.state === 'recording'){ stopRecording(); return; }
+  try{
+    micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  }catch(e){
+    alert('마이크 권한이 필요합니다: ' + e.message); return;
+  }
+  recChunks = [];
+  recorder = new MediaRecorder(micStream);
+  recorder.ondataavailable = (e) => { if(e.data.size) recChunks.push(e.data); };
+  recorder.onstop = async () => {
+    const blob = new Blob(recChunks, { type: recorder.mimeType || 'audio/webm' });
+    micStream.getTracks().forEach(t => t.stop());
+    cancelAnimationFrame(liveRAF);
+    await saveRecording(blob);
+    await drawBlobWave(blob);
+    renderRecList();
+    $('btnRec').textContent = '● 녹음 시작';
+    $('btnRec').classList.add('primary');
+    $('recStatus').innerHTML = '저장되었습니다 ✓';
+  };
+  recorder.start();
+  $('btnRec').textContent = '■ 녹음 끝내기';
+  $('btnRec').classList.remove('primary');
+  $('recStatus').innerHTML = '<span class="rec-dot">●</span> 녹음 중...';
+  startLiveWave(micStream);
+};
+function stopRecording(){ if(recorder && recorder.state === 'recording') recorder.stop(); }
+
+function startLiveWave(stream){
+  if(!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  const src = audioCtx.createMediaStreamSource(stream);
+  analyser = audioCtx.createAnalyser();
+  analyser.fftSize = 1024;
+  src.connect(analyser);
+  const data = new Uint8Array(analyser.fftSize);
+  const W = waveCanvas.width, H = waveCanvas.height;
+  function draw(){
+    liveRAF = requestAnimationFrame(draw);
+    analyser.getByteTimeDomainData(data);
+    wctx.fillStyle = '#0f1424'; wctx.fillRect(0, 0, W, H);
+    wctx.strokeStyle = '#5b8cff'; wctx.lineWidth = 2;
+    wctx.beginPath();
+    for(let i = 0; i < data.length; i++){
+      const x = i / data.length * W;
+      const y = data[i] / 255 * H;
+      i ? wctx.lineTo(x, y) : wctx.moveTo(x, y);
+    }
+    wctx.stroke();
+  }
+  draw();
+}
+async function drawBlobWave(blob){
+  try{
+    if(!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    const buf = await audioCtx.decodeAudioData(await blob.arrayBuffer());
+    const ch = buf.getChannelData(0);
+    const W = waveCanvas.width, H = waveCanvas.height;
+    const step = Math.ceil(ch.length / W);
+    wctx.fillStyle = '#0f1424'; wctx.fillRect(0, 0, W, H);
+    wctx.fillStyle = '#5b8cff';
+    for(let x = 0; x < W; x++){
+      let min = 1, max = -1;
+      for(let i = x * step; i < (x + 1) * step && i < ch.length; i++){
+        if(ch[i] < min) min = ch[i];
+        if(ch[i] > max) max = ch[i];
+      }
+      const y1 = (1 - max) / 2 * H, y2 = (1 - min) / 2 * H;
+      wctx.fillRect(x, y1, 1, Math.max(1, y2 - y1));
+    }
+  }catch(e){ console.warn('waveform decode 실패', e); }
+}
+
+async function renderRecList(){
+  const box = $('recList');
+  box.innerHTML = '';
+  if(!curLesson) return;
+  const recs = await getRecordings(curLesson.id, curIdx);
+  recs.slice().reverse().forEach((r, i) => {
+    const div = document.createElement('div');
+    div.className = 'rec-item';
+    const when = new Date(r.createdAt);
+    div.innerHTML = `<button class="small">▶ 재생</button>
+      <span>녹음 ${recs.length - i} · ${when.getMonth()+1}/${when.getDate()} ${String(when.getHours()).padStart(2,'0')}:${String(when.getMinutes()).padStart(2,'0')}</span>
+      <button class="small ghost">파형</button>`;
+    const [btnPlay, btnWave] = div.querySelectorAll('button');
+    btnPlay.onclick = () => { new Audio(URL.createObjectURL(r.blob)).play(); };
+    btnWave.onclick = () => drawBlobWave(r.blob);
+    box.appendChild(div);
+  });
+  if(!recs.length){
+    // 파형 캔버스 초기화
+    wctx.fillStyle = '#0f1424'; wctx.fillRect(0, 0, waveCanvas.width, waveCanvas.height);
+  }
+}
+
+// ---------- 백업 ----------
+$('btnExport').onclick = () => {
+  const dump = { exportedAt: new Date().toISOString(), lessons: [], progress: {} };
+  getLessons().forEach(l => {
+    const full = getLesson(l.id);
+    if(full) dump.lessons.push(full);
+    dump.progress[l.id] = getProgress(l.id);
+  });
+  const blob = new Blob([JSON.stringify(dump, null, 2)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'english-study-backup-' + new Date().toISOString().slice(0,10) + '.json';
+  a.click();
+};
+$('btnImport').onclick = () => $('fileImport').click();
+$('fileImport').onchange = async (e) => {
+  const f = e.target.files[0];
+  if(!f) return;
+  try{
+    const dump = JSON.parse(await f.text());
+    (dump.lessons || []).forEach(l => saveLesson(l));
+    Object.entries(dump.progress || {}).forEach(([id, p]) => saveProgress(id, p));
+    alert((dump.lessons || []).length + '개 교재를 가져왔습니다.');
+    renderLessonList();
+    renderSidebar();
+  }catch(err){
+    alert('가져오기 실패: ' + err.message);
+  }
+  e.target.value = '';
+};
+
+// ---------- 저장 공간 ----------
+async function refreshStorageInfo(){
+  let txt = '';
+  try{
+    if(navigator.storage && navigator.storage.estimate){
+      const est = await navigator.storage.estimate();
+      txt = '사용 중: ' + (est.usage / 1024 / 1024).toFixed(1) + ' MB / 할당 가능: ' + (est.quota / 1024 / 1024 / 1024).toFixed(1) + ' GB';
+    }
+  }catch(e){}
+  $('storageInfo').textContent = txt || '저장 공간 정보를 확인할 수 없습니다.';
+}
+
+// ---------- 초기화 ----------
+(function init(){
+  try{ if(navigator.storage && navigator.storage.persist) navigator.storage.persist(); }catch(e){}
+  loadSettingsUI();
+  renderLessonList();
+  renderSidebar();
+  // TTS voices 미리 로드
+  try{ speechSynthesis.getVoices(); }catch(e){}
+  // YouTube IFrame API 로드
+  const tag = document.createElement('script');
+  tag.src = 'https://www.youtube.com/iframe_api';
+  document.head.appendChild(tag);
+})();
+</script>
+</body>
+</html>
