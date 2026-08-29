@@ -283,6 +283,15 @@
         시작 <button class="small ghost" data-adj="start:-0.5">−0.5s</button><button class="small ghost" data-adj="start:0.5">+0.5s</button>
         &nbsp;끝 <button class="small ghost" data-adj="end:-0.5">−0.5s</button><button class="small ghost" data-adj="end:0.5">+0.5s</button>
       </div>
+      <div class="adjust">
+        전체 싱크 (모든 문장 한꺼번에) —
+        <button class="small ghost" data-shift="-1">−1s</button>
+        <button class="small ghost" data-shift="-0.5">−0.5s</button>
+        <button class="small ghost" data-shift="0.5">+0.5s</button>
+        <button class="small ghost" data-shift="1">+1s</button>
+        <span id="shiftInfo"></span>
+      </div>
+      <p class="hint" style="margin-top:6px;">전체적으로 어긋날 때: 말이 자막보다 늦게 나오면 <b>+</b>, 먼저 나오면 <b>−</b>를 눌러 맞춘 뒤 ▶로 확인하세요. 한 번 맞추면 이 교재 전체에 적용됩니다.</p>
     </div>
 
     <div class="card">
@@ -479,7 +488,14 @@ For EVERY sentence in the video, provide:
 - expression: one key grammar pattern or expression used, explained briefly in Korean (empty string if none)
 - pronunciation: one pronunciation/linking/rhythm tip in Korean (empty string if none)
 
-Cover the whole video in order. Do not skip sentences. Also provide a short title for the lesson.`;
+Cover the whole video in order. Do not skip sentences. Also provide a short title for the lesson.
+
+TIMING RULES (critical):
+- Timestamps must be aligned to the AUDIO — the exact moment the words are actually spoken.
+- start = when the first word of the sentence begins to be heard. end = when the last word finishes.
+- Use decimal seconds (e.g. 12.4). Never estimate timing from reading speed or text length.
+- Intro music, title cards, or silence must NOT be counted as part of the first sentence.
+- Consecutive sentences should connect: the next sentence's start should be at or right after the previous sentence's end.`;
 
 const RESPONSE_SCHEMA = {
   type: "OBJECT",
@@ -563,8 +579,11 @@ $('btnAnalyze').onclick = async () => {
       videoId,
       title: parsed.title || url,
       createdAt: new Date().toISOString(),
+      normalized: true,
+      syncOffset: 0,
       sentences: parsed.sentences.map((s, i) => ({ id: i + 1, ...s }))
     };
+    normalizeSentences(lesson);
     saveLesson(lesson);
     setAnalyzeStatus('');
     $('inpUrl').value = '';
@@ -612,6 +631,26 @@ $('btnSample').onclick = (e) => {
   openStudy(lesson.id);
 };
 
+// ---------- 타임스탬프 보정 ----------
+// 문장 정렬 + 잘못된 값 정리 + 문장 사이 2초 미만의 틈은 앞 문장 끝을 늘려서 메움
+// (Gemini가 문장 끝을 짧게 추정해 마지막 단어가 잘리는 문제 완화)
+function normalizeSentences(lesson){
+  const arr = lesson.sentences;
+  arr.sort((a, b) => (a.start || 0) - (b.start || 0));
+  arr.forEach((s, i) => {
+    s.start = Math.max(0, +s.start || 0);
+    s.end = +s.end || 0;
+    if(s.end <= s.start) s.end = s.start + 2;
+    const next = arr[i + 1];
+    if(next){
+      const nextStart = Math.max(0, +next.start || 0);
+      const gap = nextStart - s.end;
+      if(gap > 0 && gap < 2) s.end = nextStart;      // 작은 틈은 메움
+      if(s.end > nextStart && nextStart > s.start) s.end = nextStart; // 겹침은 잘라냄
+    }
+  });
+}
+
 // ---------- 학습 화면 ----------
 let curLesson = null, curIdx = 0;
 let player = null, playerReady = false, segTimer = null, repeatLeft = 0;
@@ -619,6 +658,12 @@ let player = null, playerReady = false, segTimer = null, repeatLeft = 0;
 function openStudy(id){
   const lesson = getLesson(id);
   if(!lesson){ alert('교재를 찾을 수 없습니다.'); return; }
+  if(!lesson.normalized){   // 기존 교재도 1회 자동 보정
+    normalizeSentences(lesson);
+    lesson.normalized = true;
+    lesson.syncOffset = lesson.syncOffset || 0;
+    saveLesson(lesson);
+  }
   curLesson = lesson;
   curIdx = Math.min(getProgress(id).idx || 0, lesson.sentences.length - 1);
   $('studyTitle').textContent = lesson.title;
@@ -678,6 +723,7 @@ function renderSentence(){
   pr.style.display = s.pronunciation ? 'block' : 'none';
   pr.textContent = s.pronunciation ? '🗣 ' + s.pronunciation : '';
   $('segTime').textContent = fmtTime(s.start) + ' → ' + fmtTime(s.end);
+  updateShiftInfo();
   stopSegment(); stopTts();
   saveProgress(curLesson.id, { idx: curIdx });
   renderRecList();
@@ -722,6 +768,26 @@ function stopSegment(){
 $('btnPlaySeg').onclick = () => playSegment(1);
 $('btnRepeat3').onclick = () => playSegment(3);
 $('btnStopSeg').onclick = stopSegment;
+
+document.querySelectorAll('[data-shift]').forEach(b => {
+  b.onclick = () => {
+    const d = parseFloat(b.dataset.shift);
+    curLesson.sentences.forEach(s => {
+      s.start = Math.max(0, +(s.start + d).toFixed(1));
+      s.end = Math.max(s.start + 0.5, +(s.end + d).toFixed(1));
+    });
+    curLesson.syncOffset = +((curLesson.syncOffset || 0) + d).toFixed(1);
+    saveLesson(curLesson);
+    updateShiftInfo();
+    const s = curSent();
+    $('segTime').textContent = fmtTime(s.start) + ' → ' + fmtTime(s.end);
+    playSegment(1); // 바로 들어보며 맞출 수 있게
+  };
+});
+function updateShiftInfo(){
+  const o = curLesson && curLesson.syncOffset ? curLesson.syncOffset : 0;
+  $('shiftInfo').textContent = o ? `(누적 ${o > 0 ? '+' : ''}${o}s)` : '';
+}
 
 document.querySelectorAll('[data-adj]').forEach(b => {
   b.onclick = () => {
