@@ -140,7 +140,6 @@
   @media(max-width:1019px){
     .player-box{position:sticky; top:6px; z-index:30;}
   }
-  .english{font-size:21px; font-weight:700; letter-spacing:-.2px; margin-bottom:8px;}
   .korean{font-size:15px; color:var(--sub); margin-bottom:14px;}
   .chips{display:flex; flex-wrap:wrap; gap:6px; margin-bottom:12px;}
   .chip{
@@ -154,7 +153,6 @@
   }
   .note.pron{background:#eefaf4; border-color:#c9ecd9; color:#0e6b46;}
   .controls{display:flex; flex-wrap:wrap; gap:8px; margin-top:14px;}
-  .divider{height:1px; background:var(--line); margin:16px 0;}
   .adjust{display:flex; gap:6px; align-items:center; font-size:12.5px; color:var(--sub); flex-wrap:wrap; margin-top:10px;}
   .timecode{font-variant-numeric:tabular-nums; font-size:12.5px; color:var(--sub);}
   canvas.wave{width:100%; height:64px; background:#0f1424; border-radius:10px; display:block;}
@@ -169,7 +167,6 @@
   .rec-dot{color:var(--red); animation:blink 1s infinite;}
   @keyframes blink{50%{opacity:.2;}}
   .footer-note{font-size:12px; color:#9aa1b4; text-align:center; margin-top:24px;}
-  .badge{font-size:11px; font-weight:700; padding:2px 8px; border-radius:99px; background:var(--accent-soft); color:var(--accent);}
   a{color:var(--accent);}
 </style>
 </head>
@@ -463,10 +460,12 @@ async function getReviewBlob(r){
 }
 function playBlobAsync(blob){
   return new Promise(res => {
-    const a = new Audio(URL.createObjectURL(blob));
+    const u = URL.createObjectURL(blob);
+    const done = () => { URL.revokeObjectURL(u); res(); };
+    const a = new Audio(u);
     seqAudio = a;
-    a.onended = res; a.onerror = res;
-    a.play().catch(res);
+    a.onended = done; a.onerror = done;
+    a.play().catch(done);
   });
 }
 function openReview(){
@@ -909,7 +908,6 @@ $('btnAnalyze').onclick = async () => {
       title: parsed.title || url,
       createdAt: new Date().toISOString(),
       normalized: true,
-      syncOffset: 0,
       fromTranscript: !!transcriptChunks,
       sentences: parsed.sentences.map((s, i) => ({ id: i + 1, ...s, start: parseTs(s.start), end: parseTs(s.end) }))
     };
@@ -992,7 +990,6 @@ function openStudy(id){
   if(!lesson.normalized){   // 기존 교재도 1회 자동 보정
     normalizeSentences(lesson);
     lesson.normalized = true;
-    lesson.syncOffset = lesson.syncOffset || 0;
     saveLesson(lesson);
   }
   curLesson = lesson;
@@ -1079,7 +1076,6 @@ function scheduleTimelineCheck(){
         s.start = +(s.start * scale).toFixed(1);
         s.end = +(s.end * scale).toFixed(1);
       });
-      curLesson.syncOffset = 0;
       saveLesson(curLesson);
       renderScriptList();
       renderSentence();
@@ -1305,7 +1301,8 @@ async function playAiVoice(loop){
     await renderWave(aiWaveCanvas, blob, AI_WAVE_COLOR);
     updateOverlay();
     aiLoop = loop;
-    const url = URL.createObjectURL(blob);
+    if(playAiVoice._url) URL.revokeObjectURL(playAiVoice._url);
+    const url = playAiVoice._url = URL.createObjectURL(blob);
     const startPlay = () => {
       aiAudio = new Audio(url);
       aiAudio.onended = () => {
@@ -1416,6 +1413,8 @@ $('btnRec').onclick = async () => {
     let blob = new Blob(recChunks, { type: recorder.mimeType || 'audio/webm' });
     micStream.getTracks().forEach(t => t.stop());
     cancelAnimationFrame(liveRAF);
+    try{ if(liveSrc) liveSrc.disconnect(); if(analyser) analyser.disconnect(); }catch(e){}
+    liveSrc = null;
     vad = null;
     try{ blob = await trimSilence(blob); }catch(e){ console.warn('트리밍 실패, 원본 저장', e); }
     await saveRecording(blob);
@@ -1466,9 +1465,11 @@ function vadCheck(data){
   }
 }
 
+let liveSrc = null;
 function startLiveWave(stream){
   if(!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-  const src = audioCtx.createMediaStreamSource(stream);
+  liveSrc = audioCtx.createMediaStreamSource(stream);
+  const src = liveSrc;
   analyser = audioCtx.createAnalyser();
   analyser.fftSize = 1024;
   src.connect(analyser);
@@ -1627,7 +1628,9 @@ async function renderRecList(){
     const [btnPlay, btnWave] = div.querySelectorAll('button');
     btnPlay.onclick = async () => {
       await renderWave(waveCanvas, r.blob, MY_WAVE_COLOR);
-      const a = new Audio(URL.createObjectURL(r.blob));
+      const u = URL.createObjectURL(r.blob);
+      const a = new Audio(u);
+      a.onended = a.onerror = () => URL.revokeObjectURL(u);
       animateCursor(waveCanvas, a);
       a.play();
     };
@@ -1650,6 +1653,7 @@ $('btnExport').onclick = () => {
   a.href = URL.createObjectURL(blob);
   a.download = 'english-study-backup-' + new Date().toISOString().slice(0,10) + '.json';
   a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
 };
 $('btnImport').onclick = () => $('fileImport').click();
 $('fileImport').onchange = async (e) => {
@@ -1692,6 +1696,30 @@ async function refreshStorageInfo(){
   loadSettingsUI();
   renderLessonList();
   renderSidebar();
+  // 재생/음성 관련 설정 기억 (다음 방문에도 유지)
+  ['selRate', 'selVoice', 'selTtsMode'].forEach(id => {
+    const el = $(id);
+    const saved = LS.get('es_pref_' + id, null);
+    if(saved !== null && [...el.options].some(o => o.value === saved)) el.value = saved;
+    el.addEventListener('change', () => LS.set('es_pref_' + id, el.value));
+  });
+  // 여유분은 바꾸는 즉시 적용 (저장 버튼 없이)
+  $('selPadStart').addEventListener('change', () => LS.set('es_padStart', parseFloat($('selPadStart').value)));
+  $('selPadEnd').addEventListener('change', () => LS.set('es_padEnd', parseFloat($('selPadEnd').value)));
+  $('chkAutoRec').checked = LS.get('es_pref_autoRec', true);
+  $('chkAutoRec').addEventListener('change', () => LS.set('es_pref_autoRec', $('chkAutoRec').checked));
+  // 키보드 단축키 (학습 화면): ←/→ 문장 이동, 스페이스 원문 듣기/정지
+  document.addEventListener('keydown', (e) => {
+    if(document.body.dataset.view !== 'study' || !curLesson) return;
+    const tag = (e.target.tagName || '').toLowerCase();
+    if(tag === 'input' || tag === 'textarea' || tag === 'select') return;
+    if(e.key === 'ArrowLeft'){ e.preventDefault(); $('btnPrev').click(); }
+    else if(e.key === 'ArrowRight'){ e.preventDefault(); $('btnNext').click(); }
+    else if(e.key === ' '){
+      e.preventDefault();
+      (segTimer || continuousMode) ? stopSegment() : playSegment(1);
+    }
+  });
   // YouTube IFrame API 로드
   const tag = document.createElement('script');
   tag.src = 'https://www.youtube.com/iframe_api';
