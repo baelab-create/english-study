@@ -37,6 +37,14 @@
   .nav-title{font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;}
   .nav-sub{font-size:11.5px; color:var(--sub);}
   .nav-empty{font-size:12.5px; color:#9aa1b4; padding:8px 6px;}
+  .rev-item{display:flex; gap:10px; padding:12px 6px; border-bottom:1px solid var(--line); align-items:flex-start;}
+  .rev-item:last-child{border-bottom:none;}
+  .rev-item.playing{background:var(--accent-soft); border-radius:10px;}
+  .rev-main{flex:1; min-width:0;}
+  .rev-eng{font-weight:700; font-size:15px;}
+  .rev-kor{font-size:13px; color:var(--sub); margin-top:2px;}
+  .rev-src{font-size:11.5px; color:#9aa1b4; margin-top:4px;}
+  .rev-btns{display:flex; gap:6px; flex-shrink:0;}
   .side-foot{border-top:1px solid var(--line); padding-top:10px; display:flex; gap:8px;}
   .side-foot button{flex:1;}
   .menu-btn{display:none;}
@@ -149,6 +157,7 @@
 <aside class="sidebar" id="sidebar">
   <div class="brand">English <span>Study</span></div>
   <button class="primary" id="btnNavNew">＋ 새 영상 추가</button>
+  <div class="nav-item" id="navReview" style="font-weight:700;">⭐ 복습문장모음&nbsp;<span class="nav-sub" id="navReviewCount"></span></div>
   <div class="nav-label">내 교재</div>
   <div class="nav-lessons" id="navLessons"></div>
   <div class="side-foot">
@@ -289,6 +298,7 @@
           <option value="expressive">🎭 감정 살려서</option>
         </select>
         <button class="ghost" id="btnTts">브라우저 TTS</button>
+        <button id="btnReview">☆ 복습에 저장</button>
       </div>
 
       <div class="adjust">
@@ -319,6 +329,24 @@
     </div>
   </section>
 
+  <!-- ===== 복습문장모음 화면 ===== -->
+  <section class="view" id="view-review">
+    <div class="topnav">
+      <button class="ghost small" id="btnReviewBack">← 목록</button>
+      <div class="title">⭐ 복습문장모음</div>
+      <div class="counter" id="reviewCounter"></div>
+    </div>
+    <div class="card">
+      <div class="row" style="margin-bottom:6px;">
+        <button class="primary" id="btnPlayAll">▶ 전체 듣기</button>
+        <button id="btnStopAll">⏹ 정지</button>
+        <span class="hint">저장된 순서대로 AI 음성이 이어서 재생됩니다.</span>
+      </div>
+      <div id="reviewListBox"></div>
+      <p class="hint" id="reviewEmpty" style="margin-top:8px;">아직 저장된 문장이 없습니다. 학습 화면에서 "☆ 복습에 저장"을 눌러 모아보세요.</p>
+    </div>
+  </section>
+
 </div><!-- /.wrap -->
 </div><!-- /.app -->
 
@@ -341,6 +369,7 @@ function showView(name){
   $('view-' + name).classList.add('active');
   if(name === 'settings') refreshStorageInfo();
   if(name !== 'study'){ stopSegment(); stopTts(); if(recorder && recorder.state === 'recording') stopRecording(); }
+  if(name !== 'review') stopReviewPlayback();
 }
 $('btnGoSettings').onclick = () => { showView('settings'); closeSidebarMobile(); renderSidebar(); };
 $('btnSettingsBack').onclick = () => { showView('list'); renderSidebar(); };
@@ -349,8 +378,146 @@ $('btnNavNew').onclick = () => { showView('list'); renderLessonList(); renderSid
 $('btnMenu').onclick = () => $('sidebar').classList.toggle('open');
 function closeSidebarMobile(){ $('sidebar').classList.remove('open'); }
 
+// ---------- 복습문장모음 ----------
+function getReview(){ return LS.get('es_review', []); }
+function saveReviewList(list){ LS.set('es_review', list); }
+
+let seqActive = false, seqAudio = null;
+function stopReviewPlayback(){
+  seqActive = false;
+  if(seqAudio){ try{ seqAudio.pause(); }catch(e){} seqAudio = null; }
+  highlightReview(null);
+}
+function highlightReview(rkey){
+  document.querySelectorAll('.rev-item').forEach(el => el.classList.toggle('playing', el.dataset.rkey === rkey));
+}
+async function getReviewBlob(r){
+  let blob = await ttsCacheGet(r.ttsKey);
+  if(!blob){
+    blob = await fetchGeminiTts(r.english, r.voice || 'Kore', r.mode || 'natural');
+    await ttsCachePut(r.ttsKey, blob);
+  }
+  return blob;
+}
+function playBlobAsync(blob){
+  return new Promise(res => {
+    const a = new Audio(URL.createObjectURL(blob));
+    seqAudio = a;
+    a.onended = res; a.onerror = res;
+    a.play().catch(res);
+  });
+}
+function openReview(){
+  showView('review');
+  renderReviewList();
+  renderSidebar();
+  closeSidebarMobile();
+}
+function renderReviewList(){
+  const list = getReview();
+  const box = $('reviewListBox');
+  box.innerHTML = '';
+  $('reviewEmpty').style.display = list.length ? 'none' : 'block';
+  $('reviewCounter').textContent = list.length ? list.length + '문장' : '';
+  list.forEach(r => {
+    const div = document.createElement('div');
+    div.className = 'rev-item';
+    div.dataset.rkey = r.rkey;
+    div.innerHTML = `
+      <div class="rev-main">
+        <div class="rev-eng">${escapeHtml(r.english)}</div>
+        <div class="rev-kor">${escapeHtml(r.korean || '')}</div>
+        <div class="rev-src">${escapeHtml(r.lessonTitle || '')}</div>
+      </div>
+      <div class="rev-btns">
+        <button class="small primary btn-play">▶</button>
+        <button class="small ghost btn-goto" title="원본 문장으로 이동">↗</button>
+        <button class="small ghost btn-del" title="삭제">🗑</button>
+      </div>`;
+    div.querySelector('.btn-play').onclick = async () => {
+      stopReviewPlayback(); stopTts();
+      highlightReview(r.rkey);
+      try{ await playBlobAsync(await getReviewBlob(r)); }
+      catch(e){ alert('재생 실패: ' + e.message); }
+      highlightReview(null);
+    };
+    div.querySelector('.btn-goto').onclick = () => {
+      if(!getLesson(r.lessonId)){ alert('원본 교재가 삭제되어 이동할 수 없습니다.'); return; }
+      openStudy(r.lessonId);
+      curIdx = Math.min(r.sentIdx, curLesson.sentences.length - 1);
+      renderSentence();
+    };
+    div.querySelector('.btn-del').onclick = () => {
+      saveReviewList(getReview().filter(x => x.rkey !== r.rkey));
+      renderReviewList(); renderSidebar();
+      if(curLesson) updateReviewBtn();
+    };
+    box.appendChild(div);
+  });
+}
+$('navReview').onclick = openReview;
+$('btnReviewBack').onclick = () => { showView('list'); renderLessonList(); renderSidebar(); };
+$('btnPlayAll').onclick = async () => {
+  stopReviewPlayback(); stopTts();
+  seqActive = true;
+  for(const r of getReview()){
+    if(!seqActive) break;
+    highlightReview(r.rkey);
+    try{
+      const blob = await getReviewBlob(r);
+      if(!seqActive) break;
+      await playBlobAsync(blob);
+    }catch(e){ console.warn('복습 재생 실패', e); }
+    if(seqActive) await new Promise(rs => setTimeout(rs, 700));
+  }
+  stopReviewPlayback();
+};
+$('btnStopAll').onclick = stopReviewPlayback;
+
+function updateReviewBtn(){
+  const rkey = curLesson.id + '_' + curIdx;
+  const saved = getReview().some(r => r.rkey === rkey);
+  const b = $('btnReview');
+  b.textContent = saved ? '⭐ 복습에 저장됨' : '☆ 복습에 저장';
+}
+$('btnReview').onclick = async () => {
+  const s = curSent();
+  const rkey = curLesson.id + '_' + curIdx;
+  const list = getReview();
+  if(list.some(r => r.rkey === rkey)){   // 다시 누르면 해제
+    saveReviewList(list.filter(r => r.rkey !== rkey));
+    updateReviewBtn(); renderSidebar();
+    return;
+  }
+  const voice = $('selVoice').value, mode = $('selTtsMode').value;
+  const ttsKey = LS.get('es_ttsModel', DEFAULT_TTS_MODEL) + '|' + voice + '|' + mode + '|' + s.english;
+  const b = $('btnReview');
+  try{
+    let blob = await ttsCacheGet(ttsKey);
+    if(!blob){
+      b.disabled = true; b.textContent = '⭐ AI 음성 준비 중...';
+      blob = await fetchGeminiTts(s.english, voice, mode);
+      await ttsCachePut(ttsKey, blob);
+    }
+    list.push({
+      rkey, lessonId: curLesson.id, sentIdx: curIdx,
+      english: s.english, korean: s.korean, lessonTitle: curLesson.title,
+      voice, mode, ttsKey, addedAt: Date.now()
+    });
+    saveReviewList(list);
+  }catch(e){
+    alert('복습 저장 실패: ' + e.message);
+  }finally{
+    b.disabled = false;
+    updateReviewBtn(); renderSidebar();
+  }
+};
+
 // ---------- 사이드바 ----------
 function renderSidebar(){
+  $('navReview').classList.toggle('active', $('view-review').classList.contains('active'));
+  const rc = getReview().length;
+  $('navReviewCount').textContent = rc ? rc + '문장' : '';
   const box = $('navLessons');
   box.innerHTML = '';
   const list = getLessons();
@@ -850,6 +1017,7 @@ function renderSentence(){
   pr.textContent = s.pronunciation ? '🗣 ' + s.pronunciation : '';
   $('segTime').textContent = fmtTime(s.start) + ' → ' + fmtTime(s.end);
   updateShiftInfo();
+  updateReviewBtn();
   stopSegment(); stopTts();
   saveProgress(curLesson.id, { idx: curIdx });
   renderRecList();
@@ -1196,7 +1364,7 @@ async function renderRecList(){
 
 // ---------- 백업 ----------
 $('btnExport').onclick = () => {
-  const dump = { exportedAt: new Date().toISOString(), lessons: [], progress: {} };
+  const dump = { exportedAt: new Date().toISOString(), lessons: [], progress: {}, review: getReview() };
   getLessons().forEach(l => {
     const full = getLesson(l.id);
     if(full) dump.lessons.push(full);
@@ -1216,6 +1384,12 @@ $('fileImport').onchange = async (e) => {
     const dump = JSON.parse(await f.text());
     (dump.lessons || []).forEach(l => saveLesson(l));
     Object.entries(dump.progress || {}).forEach(([id, p]) => saveProgress(id, p));
+    if(dump.review && dump.review.length){
+      const cur = getReview();
+      const keys = new Set(cur.map(r => r.rkey));
+      dump.review.forEach(r => { if(!keys.has(r.rkey)) cur.push(r); });
+      saveReviewList(cur);
+    }
     alert((dump.lessons || []).length + '개 교재를 가져왔습니다.');
     renderLessonList();
     renderSidebar();
