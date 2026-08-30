@@ -495,7 +495,8 @@ TIMING RULES (critical):
 - start = when the first word of the sentence begins to be heard. end = when the last word finishes.
 - Use decimal seconds (e.g. 12.4). Never estimate timing from reading speed or text length.
 - Intro music, title cards, or silence must NOT be counted as part of the first sentence.
-- Consecutive sentences should connect: the next sentence's start should be at or right after the previous sentence's end.`;
+- Consecutive sentences should connect: the next sentence's start should be at or right after the previous sentence's end.
+- Timestamps must NEVER exceed the actual duration of the video. Before answering, verify that the last sentence's end time is within the video's real length.`;
 
 const RESPONSE_SCHEMA = {
   type: "OBJECT",
@@ -671,6 +672,7 @@ function openStudy(id){
   setupPlayer(lesson.videoId);
   renderSentence();
   renderSidebar();
+  scheduleTimelineCheck();
 }
 
 function setupPlayer(videoId){
@@ -699,6 +701,33 @@ window.onYouTubeIframeAPIReady = function(){
 };
 
 function curSent(){ return curLesson.sentences[curIdx]; }
+
+// 타임스탬프가 실제 영상 길이를 넘으면 (Gemini가 타임라인을 늘려 잡은 경우) 비율로 자동 축소
+let timelineCheckTimer = null;
+function scheduleTimelineCheck(){
+  clearInterval(timelineCheckTimer);
+  let tries = 0;
+  timelineCheckTimer = setInterval(() => {
+    tries++;
+    if(tries > 30){ clearInterval(timelineCheckTimer); return; }
+    if(!playerReady || !curLesson) return;
+    const dur = player.getDuration();
+    if(!dur || dur < 3) return;
+    clearInterval(timelineCheckTimer);
+    const lastEnd = Math.max(...curLesson.sentences.map(s => s.end));
+    if(lastEnd > dur + 2){
+      const scale = (dur - 0.3) / lastEnd;
+      curLesson.sentences.forEach(s => {
+        s.start = +(s.start * scale).toFixed(1);
+        s.end = +(s.end * scale).toFixed(1);
+      });
+      curLesson.syncOffset = 0;
+      saveLesson(curLesson);
+      renderSentence();
+      alert('이 교재의 타임스탬프가 영상 길이(' + fmtTime(dur) + ')를 벗어나 있어서 자동으로 비율 보정했습니다.\n"▶ 원문 듣기"로 확인하고, 어긋나면 "전체 싱크" 버튼으로 맞춰 주세요.');
+    }
+  }, 500);
+}
 
 function renderSentence(){
   const s = curSent();
@@ -741,6 +770,11 @@ $('btnNext').onclick = () => { if(curIdx < curLesson.sentences.length - 1){ curI
 function playSegment(times){
   if(!playerReady){ alert('플레이어가 아직 준비되지 않았습니다. 잠시 후 다시 시도해 주세요.'); return; }
   const s = curSent();
+  const dur = player.getDuration();
+  if(dur > 3 && s.start >= dur - 0.5){
+    alert('이 문장의 시작 시간(' + fmtTime(s.start) + ')이 영상 길이(' + fmtTime(dur) + ')를 벗어납니다.\n"전체 싱크" 버튼으로 조정해 주세요.');
+    return;
+  }
   repeatLeft = (times || 1) - 1;
   player.setPlaybackRate(parseFloat($('selRate').value));
   player.seekTo(s.start, true);
