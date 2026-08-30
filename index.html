@@ -122,11 +122,16 @@
   .sent-nav{display:flex; align-items:center; gap:10px; margin-bottom:12px;}
   .sent-nav .spacer{flex:1; text-align:center;}
   /* 학습 화면 2단 레이아웃 (노트북) */
-  .trio{font-size:14px; color:#a3aabd; padding:6px 0; cursor:pointer; line-height:1.45; min-height:1.4em;}
-  .trio:hover{color:var(--accent);}
-  .trio:empty{cursor:default;}
-  #trioPrev{border-bottom:1px dashed var(--line); margin-bottom:8px;}
-  #trioNext{border-top:1px dashed var(--line); margin-top:8px;}
+  .script-scroll{max-height:270px; overflow-y:auto; padding:2px;}
+  .script-line{
+    display:flex; gap:10px; padding:7px 9px; border-radius:8px; cursor:pointer;
+    color:#a3aabd; font-size:14px; line-height:1.45; align-items:baseline;
+    transition:background .12s;
+  }
+  .script-line:hover{background:var(--accent-soft); color:var(--accent);}
+  .script-line .t{font-size:11px; color:#c6cbd9; font-variant-numeric:tabular-nums; flex-shrink:0; min-width:32px;}
+  .script-line.cur{color:var(--ink); font-weight:800; font-size:16.5px; background:var(--accent-soft);}
+  .script-line.cur .t{color:var(--accent); font-weight:600;}
   @media(min-width:1020px){
     body[data-view="study"] .wrap{max-width:1280px;}
     .study-cols{display:grid; grid-template-columns:minmax(0,11fr) minmax(0,9fr); gap:18px; align-items:start;}
@@ -309,9 +314,7 @@
           <div class="spacer timecode" id="segTime"></div>
           <button id="btnNext">다음 ▶</button>
         </div>
-        <div class="trio" id="trioPrev" title="클릭하면 이전 문장으로"></div>
-        <div class="english" id="sentEnglish"></div>
-        <div class="trio" id="trioNext" title="클릭하면 다음 문장으로"></div>
+        <div class="script-scroll" id="scriptScroll"></div>
       </div>
     </div>
 
@@ -995,6 +998,7 @@ function openStudy(id){
   $('studyTitle').textContent = lesson.title;
   showView('study');
   setupPlayer(lesson.videoId);
+  renderScriptList();
   renderSentence();
   renderSidebar();
   scheduleTimelineCheck();
@@ -1027,6 +1031,34 @@ window.onYouTubeIframeAPIReady = function(){
 
 function curSent(){ return curLesson.sentences[curIdx]; }
 
+// ---------- 전체 스크립트 스크롤 뷰 ----------
+function fmtTimeShort(t){
+  t = Math.max(0, Math.floor(t));
+  return Math.floor(t / 60) + ':' + String(t % 60).padStart(2, '0');
+}
+function renderScriptList(){
+  const box = $('scriptScroll');
+  box.innerHTML = '';
+  curLesson.sentences.forEach((s, i) => {
+    const div = document.createElement('div');
+    div.className = 'script-line';
+    div.dataset.idx = i;
+    div.innerHTML = `<span class="t">${fmtTimeShort(s.start)}</span><span>${escapeHtml(s.english)}</span>`;
+    div.onclick = () => { curIdx = i; renderSentence(); };
+    box.appendChild(div);
+  });
+}
+function updateScriptHighlight(){
+  const box = $('scriptScroll');
+  box.querySelectorAll('.script-line').forEach(el => el.classList.toggle('cur', +el.dataset.idx === curIdx));
+  const cur = box.querySelector('.script-line.cur');
+  if(cur){
+    // 컨테이너 내부에서만 부드럽게 가운데로 (페이지 스크롤은 건드리지 않음)
+    const target = cur.offsetTop - box.clientHeight / 2 + cur.offsetHeight / 2;
+    box.scrollTo({ top: Math.max(0, target), behavior: 'smooth' });
+  }
+}
+
 // 타임스탬프가 실제 영상 길이를 넘으면 (Gemini가 타임라인을 늘려 잡은 경우) 비율로 자동 축소
 let timelineCheckTimer = null;
 function scheduleTimelineCheck(){
@@ -1048,6 +1080,7 @@ function scheduleTimelineCheck(){
       });
       curLesson.syncOffset = 0;
       saveLesson(curLesson);
+      renderScriptList();
       renderSentence();
       alert('이 교재의 타임스탬프가 영상 길이(' + fmtTime(dur) + ')를 벗어나 있어서 자동으로 비율 보정했습니다.\n많이 어긋나면 이 교재를 삭제하고 "자막 붙여넣기" 방식으로 다시 만들어 보세요.');
     }
@@ -1057,12 +1090,7 @@ function scheduleTimelineCheck(){
 function renderSentence(){
   const s = curSent();
   $('studyCounter').textContent = (curIdx + 1) + ' / ' + curLesson.sentences.length;
-  $('sentEnglish').textContent = s.english;
-  const prev = curLesson.sentences[curIdx - 1], next = curLesson.sentences[curIdx + 1];
-  $('trioPrev').textContent = prev ? prev.english : '';
-  $('trioNext').textContent = next ? next.english : '';
-  $('trioPrev').onclick = () => { if(curIdx > 0){ curIdx--; renderSentence(); } };
-  $('trioNext').onclick = () => { if(curIdx < curLesson.sentences.length - 1){ curIdx++; renderSentence(); } };
+  updateScriptHighlight();
   $('sentKorean').textContent = s.korean;
   const vb = $('sentVocab');
   vb.innerHTML = '';
