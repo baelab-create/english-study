@@ -174,6 +174,11 @@
           자막의 공식 타임스탬프를 그대로 사용해서 <b>싱크가 정확</b>해집니다. (SRT 자막 파일 내용도 지원)
         </p>
         <textarea id="inpTranscript" rows="6" placeholder="0:00&#10;over the last 48 hours I have been&#10;0:03&#10;asked countless times ..."></textarea>
+        <div class="row" style="margin-top:8px;">
+          <button class="small ghost" id="btnSrtFile">📄 SRT/VTT 자막 파일 선택</button>
+          <span class="hint">"스크립트 표시"가 없는 영상은 downsub.com에서 URL로 자막 파일을 받아 선택하세요. (CC 자막이 있는 영상이면 가능)</span>
+        </div>
+        <input type="file" id="fileSrt" accept=".srt,.vtt,.txt" style="display:none;">
       </details>
       <div class="status-line" id="analyzeStatus"></div>
     </div>
@@ -593,6 +598,18 @@ function parseTs(v){
   if(parts.some(isNaN)) return parseFloat(v) || 0;
   return parts.reduce((a, b) => a * 60 + b, 0);
 }
+
+$('btnSrtFile').onclick = () => $('fileSrt').click();
+$('fileSrt').onchange = async (e) => {
+  const f = e.target.files[0];
+  if(!f) return;
+  const text = await f.text();
+  $('inpTranscript').value = text;
+  const n = parseTranscriptText(text).length;
+  if(n < 2) alert('이 파일에서 자막을 인식하지 못했습니다. SRT/VTT 형식인지 확인해 주세요.');
+  else $('inpTranscript').closest('details').open = true;
+  e.target.value = '';
+};
 
 function setAnalyzeStatus(html){
   const el = $('analyzeStatus');
