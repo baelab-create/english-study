@@ -311,6 +311,7 @@
       <div class="card trio-card">
         <div class="sent-nav">
           <button id="btnPrev">◀ 이전</button>
+          <button class="primary" id="btnCont">▶ 이어서 재생</button>
           <div class="spacer timecode" id="segTime"></div>
           <button id="btnNext">다음 ▶</button>
         </div>
@@ -1108,7 +1109,13 @@ function renderSentence(){
   pr.textContent = s.pronunciation ? '🗣 ' + s.pronunciation : '';
   $('segTime').textContent = fmtTime(s.start) + ' → ' + fmtTime(s.end);
   updateReviewBtn();
-  stopSegment(); stopTts();
+  if(continuousMode){
+    stopTts();
+    // 이어서 재생 중 사용자가 문장을 클릭하면 그 지점으로 점프 (자동 이동일 땐 그대로)
+    if(!contAuto && playerReady) player.seekTo(Math.max(0, s.start - 0.3), true);
+  }else{
+    stopSegment(); stopTts();
+  }
   saveProgress(curLesson.id, { idx: curIdx });
   renderRecList();
   refreshAiWave();
@@ -1131,6 +1138,7 @@ function playSegment(times){
     alert('이 문장의 시작 시간(' + fmtTime(s.start) + ')이 영상 길이(' + fmtTime(dur) + ')를 벗어납니다.\n이 교재를 삭제하고 "자막 붙여넣기" 방식으로 다시 만들어 보세요.');
     return;
   }
+  cancelContinuous();
   repeatLeft = (times || 1) - 1;
   // 구간 여유분(패딩): 타임스탬프 오차와 YouTube 시작 지연을 흡수 — 저장된 시간은 건드리지 않음
   const padS = parseFloat(LS.get('es_padStart', 0.5)), padE = parseFloat(LS.get('es_padEnd', 0.7));
@@ -1157,8 +1165,44 @@ function playSegment(times){
 }
 function stopSegment(){
   clearInterval(segTimer); segTimer = null; repeatLeft = 0;
+  cancelContinuous();
   if(player && playerReady){ try{ player.pauseVideo(); }catch(e){} }
 }
+
+// ---------- 이어서 재생 (현재 문장부터 계속, 하이라이트 자동 이동) ----------
+let contTimer = null, continuousMode = false, contAuto = false;
+function cancelContinuous(){
+  continuousMode = false;
+  clearInterval(contTimer); contTimer = null;
+  updateContBtn();
+}
+function updateContBtn(){
+  const b = $('btnCont');
+  b.textContent = continuousMode ? '⏹ 멈추기' : '▶ 이어서 재생';
+}
+function startContinuous(){
+  if(!playerReady){ alert('플레이어가 아직 준비되지 않았습니다. 잠시 후 다시 시도해 주세요.'); return; }
+  clearInterval(segTimer); segTimer = null; repeatLeft = 0;
+  stopTts();
+  continuousMode = true;
+  updateContBtn();
+  player.setPlaybackRate(parseFloat($('selRate').value));
+  player.seekTo(Math.max(0, curSent().start - 0.3), true);
+  player.playVideo();
+  clearInterval(contTimer);
+  contTimer = setInterval(() => {
+    if(!playerReady || !continuousMode) return;
+    if(player.getPlayerState() === 0){ cancelContinuous(); return; } // 영상 끝
+    const t = player.getCurrentTime();
+    const arr = curLesson.sentences;
+    const j = arr.findIndex((s, i) => t >= s.start && (i === arr.length - 1 || t < arr[i + 1].start));
+    if(j >= 0 && j !== curIdx){
+      curIdx = j;
+      contAuto = true; renderSentence(); contAuto = false;
+    }
+  }, 250);
+}
+$('btnCont').onclick = () => { continuousMode ? stopSegment() : startContinuous(); };
 $('btnPlaySeg').onclick = () => playSegment(1);
 $('btnRepeat3').onclick = () => playSegment(3);
 $('btnRepeatInf').onclick = () => playSegment(Infinity);
