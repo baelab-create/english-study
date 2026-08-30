@@ -72,11 +72,11 @@
   button.ghost{background:transparent; color:var(--sub); border:1px solid var(--line);}
   button.danger{background:#fdeeee; color:var(--red);}
   button.small{padding:6px 10px; font-size:12.5px; border-radius:8px;}
-  input[type=text], input[type=password], select{
+  input[type=text], input[type=password], select, textarea{
     font-family:inherit; font-size:14px; width:100%; padding:11px 12px;
     border:1px solid var(--line); border-radius:10px; background:#fff; color:var(--ink);
   }
-  input:focus, select:focus{outline:2px solid var(--accent); outline-offset:-1px;}
+  input:focus, select:focus, textarea:focus{outline:2px solid var(--accent); outline-offset:-1px;}
   .row{display:flex; gap:8px; align-items:center;}
   .row > input{flex:1;}
   .field{margin-bottom:14px;}
@@ -167,6 +167,14 @@
         <button class="primary" id="btnAnalyze">분석</button>
       </div>
       <p class="hint" style="margin-top:8px;">공개 YouTube 영상 주소를 넣으면 Gemini가 문장별 교재(해석·단어·구문)를 만듭니다.</p>
+      <details style="margin-top:12px;">
+        <summary style="cursor:pointer; font-size:13.5px; font-weight:600; color:var(--accent);">🎯 싱크 정확하게 만들기 — YouTube 자막 붙여넣기 (권장)</summary>
+        <p class="hint" style="margin:8px 0;">
+          YouTube 영상 페이지에서 <b>설명 펼치기 → "스크립트 표시(Show transcript)"</b> → 스크립트 전체를 드래그해 복사한 뒤 아래에 붙여넣으세요.
+          자막의 공식 타임스탬프를 그대로 사용해서 <b>싱크가 정확</b>해집니다. (SRT 자막 파일 내용도 지원)
+        </p>
+        <textarea id="inpTranscript" rows="6" placeholder="0:00&#10;over the last 48 hours I have been&#10;0:03&#10;asked countless times ..."></textarea>
+      </details>
       <div class="status-line" id="analyzeStatus"></div>
     </div>
 
@@ -481,7 +489,7 @@ const ANALYZE_PROMPT = `You are creating study material for a Korean learner of 
 
 Watch/listen to the video and produce the transcript split into natural spoken sentences.
 For EVERY sentence in the video, provide:
-- start / end time in seconds (as precise as possible, matching when the sentence is actually spoken)
+- start / end: timestamps as strings in "M:SS" or "MM:SS" format (e.g. "2:15"), matching when the sentence is actually spoken
 - english: the exact sentence as spoken
 - korean: natural Korean translation (자연스러운 한국어)
 - vocabulary: 0-4 key words/phrases with concise Korean meanings (only genuinely useful ones)
@@ -493,7 +501,7 @@ Cover the whole video in order. Do not skip sentences. Also provide a short titl
 TIMING RULES (critical):
 - Timestamps must be aligned to the AUDIO — the exact moment the words are actually spoken.
 - start = when the first word of the sentence begins to be heard. end = when the last word finishes.
-- Use decimal seconds (e.g. 12.4). Never estimate timing from reading speed or text length.
+- Use the "M:SS" format (e.g. "0:12", "2:15"). Never estimate timing from reading speed or text length.
 - Intro music, title cards, or silence must NOT be counted as part of the first sentence.
 - Consecutive sentences should connect: the next sentence's start should be at or right after the previous sentence's end.
 - Timestamps must NEVER exceed the actual duration of the video. Before answering, verify that the last sentence's end time is within the video's real length.`;
@@ -507,8 +515,8 @@ const RESPONSE_SCHEMA = {
       items: {
         type: "OBJECT",
         properties: {
-          start: { type: "NUMBER" },
-          end: { type: "NUMBER" },
+          start: { type: "STRING", description: "Timestamp. Video mode: M:SS format. Transcript mode: copy the given seconds number exactly, as a string." },
+          end: { type: "STRING", description: "Same format as start." },
           english: { type: "STRING" },
           korean: { type: "STRING" },
           vocabulary: {
@@ -529,6 +537,63 @@ const RESPONSE_SCHEMA = {
   required: ["title", "sentences"]
 };
 
+// 자막(transcript) 기반 분석 — 타임스탬프는 자막 것을 그대로 복사, AI는 번역/설명만
+function transcriptPrompt(chunksJson){
+  return `You are creating study material for a Korean learner of English.
+Below is the OFFICIAL transcript of a YouTube video as JSON chunks, each with ACCURATE start/end times in seconds:
+
+${chunksJson}
+
+Combine the chunks into natural spoken sentences (a sentence usually spans multiple chunks).
+For each sentence provide:
+- start: the "start" value of the chunk where the sentence begins — COPY the number exactly as given, never invent or estimate
+- end: the "end" value of the chunk where the sentence ends — COPY exactly
+- english: the sentence text (fix casing/punctuation; keep the words as spoken)
+- korean: natural Korean translation (자연스러운 한국어)
+- vocabulary: 0-4 key words/phrases with concise Korean meanings
+- expression: one key grammar pattern or expression explained briefly in Korean (empty string if none)
+- pronunciation: one pronunciation/linking/rhythm tip in Korean (empty string if none)
+Cover the whole transcript in order. Do not skip any chunk. Also provide a short title for the lesson.`;
+}
+
+// YouTube "스크립트 표시" 복사 텍스트 또는 SRT/VTT를 [{start,end,text}]로 파싱
+function parseTranscriptText(raw){
+  const lines = raw.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  const chunks = [];
+  if(raw.includes('-->')){ // SRT / VTT
+    const tsToSec = t => t.replace(',', '.').split(':').map(parseFloat).reduce((a, b) => a * 60 + b, 0);
+    const re = /([\d:.,]+)\s*-->\s*([\d:.,]+)/;
+    let cur = null;
+    for(const line of lines){
+      const m = line.match(re);
+      if(m){ cur = { start: tsToSec(m[1]), end: tsToSec(m[2]), text: '' }; chunks.push(cur); }
+      else if(cur && !/^\d+$/.test(line) && !/^WEBVTT/i.test(line)) cur.text += (cur.text ? ' ' : '') + line;
+    }
+  }else{ // YouTube 스크립트 패널 형식: "0:00" 줄 + 텍스트 줄
+    const tsRe = /^(\d{1,2}:)?\d{1,2}:\d{2}$/;
+    let cur = null;
+    for(const line of lines){
+      if(tsRe.test(line)){
+        cur = { start: line.split(':').map(Number).reduce((a, b) => a * 60 + b, 0), end: null, text: '' };
+        chunks.push(cur);
+      }else if(cur){
+        cur.text += (cur.text ? ' ' : '') + line;
+      }
+    }
+    chunks.forEach((c, i) => { c.end = chunks[i + 1] ? chunks[i + 1].start : c.start + 5; });
+  }
+  return chunks.filter(c => c.text);
+}
+
+// "M:SS" / "MM:SS.s" / "12.4" / 숫자 → 초
+function parseTs(v){
+  if(typeof v === 'number') return v;
+  if(v == null) return 0;
+  const parts = String(v).trim().split(':').map(parseFloat);
+  if(parts.some(isNaN)) return parseFloat(v) || 0;
+  return parts.reduce((a, b) => a * 60 + b, 0);
+}
+
 function setAnalyzeStatus(html){
   const el = $('analyzeStatus');
   el.classList.toggle('on', !!html);
@@ -543,16 +608,29 @@ $('btnAnalyze').onclick = async () => {
   if(!key){ alert('먼저 설정에서 Gemini API 키를 입력해 주세요.'); showView('settings'); return; }
   const model = LS.get('es_model', DEFAULT_MODELS[0]);
 
+  const transcriptRaw = $('inpTranscript').value.trim();
+  let transcriptChunks = null;
+  if(transcriptRaw){
+    transcriptChunks = parseTranscriptText(transcriptRaw);
+    if(transcriptChunks.length < 2){
+      alert('붙여넣은 자막을 인식하지 못했습니다.\nYouTube의 "스크립트 표시"에서 타임스탬프가 포함된 전체 텍스트를 복사해 주세요.');
+      return;
+    }
+  }
+
   $('btnAnalyze').disabled = true;
-  setAnalyzeStatus('<span class="spinner"></span>Gemini가 영상을 분석하고 있습니다... (영상 길이에 따라 1~3분 걸릴 수 있어요)');
+  setAnalyzeStatus(transcriptChunks
+    ? '<span class="spinner"></span>자막 ' + transcriptChunks.length + '조각을 문장으로 정리하고 있습니다... (타임스탬프는 자막 그대로 사용)'
+    : '<span class="spinner"></span>Gemini가 영상을 분석하고 있습니다... (영상 길이에 따라 1~3분 걸릴 수 있어요)');
   try{
-    const body = {
-      contents: [{
-        parts: [
+    const parts = transcriptChunks
+      ? [{ text: transcriptPrompt(JSON.stringify(transcriptChunks)) }]
+      : [
           { fileData: { fileUri: 'https://www.youtube.com/watch?v=' + videoId } },
           { text: ANALYZE_PROMPT }
-        ]
-      }],
+        ];
+    const body = {
+      contents: [{ parts }],
       generationConfig: {
         responseMimeType: 'application/json',
         responseSchema: RESPONSE_SCHEMA,
@@ -582,12 +660,14 @@ $('btnAnalyze').onclick = async () => {
       createdAt: new Date().toISOString(),
       normalized: true,
       syncOffset: 0,
-      sentences: parsed.sentences.map((s, i) => ({ id: i + 1, ...s }))
+      fromTranscript: !!transcriptChunks,
+      sentences: parsed.sentences.map((s, i) => ({ id: i + 1, ...s, start: parseTs(s.start), end: parseTs(s.end) }))
     };
     normalizeSentences(lesson);
     saveLesson(lesson);
     setAnalyzeStatus('');
     $('inpUrl').value = '';
+    $('inpTranscript').value = '';
     openStudy(lesson.id);
   }catch(e){
     console.error(e);
