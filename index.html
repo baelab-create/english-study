@@ -376,10 +376,19 @@
         <div class="cmp-head">
           <span class="cmp-label me">🎤 내 발음</span>
           <button class="primary small" id="btnRec">● 녹음 시작</button>
+          <label class="hint" style="cursor:pointer;"><input type="checkbox" id="chkAutoRec" checked> 말하면 시작·멈추면 자동 정지</label>
           <span id="recStatus" class="hint"></span>
         </div>
         <canvas class="wave" id="waveCanvas" width="720" height="64"></canvas>
         <div class="rec-list" id="recList"></div>
+      </div>
+
+      <div class="cmp-block">
+        <div class="cmp-head">
+          <span class="cmp-label" style="color:#8a63d2;">🔀 겹쳐 보기</span>
+          <span class="hint">AI(초록) + 내 최근 녹음(파랑) — 산·골의 위치가 겹치도록 연습해 보세요</span>
+        </div>
+        <canvas class="wave" id="overlayCanvas" width="720" height="72"></canvas>
       </div>
 
       <p class="hint" style="margin-top:10px;">
@@ -1246,6 +1255,7 @@ async function refreshAiWave(){
   const blob = await ttsCacheGet(ttsKeyForCurrent());
   if(blob) renderWave(aiWaveCanvas, blob, AI_WAVE_COLOR);
   else clearWave(aiWaveCanvas);
+  updateOverlay();
 }
 $('selVoice').onchange = refreshAiWave;
 $('selTtsMode').onchange = refreshAiWave;
@@ -1266,6 +1276,7 @@ $('btnAiTts').onclick = async () => {
       await ttsCachePut(cacheKey, blob);
     }
     await renderWave(aiWaveCanvas, blob, AI_WAVE_COLOR);
+    updateOverlay();
     aiAudio = new Audio(URL.createObjectURL(blob));
     animateCursor(aiWaveCanvas, aiAudio);
     aiAudio.play();
@@ -1369,23 +1380,58 @@ $('btnRec').onclick = async () => {
   recorder = new MediaRecorder(micStream);
   recorder.ondataavailable = (e) => { if(e.data.size) recChunks.push(e.data); };
   recorder.onstop = async () => {
-    const blob = new Blob(recChunks, { type: recorder.mimeType || 'audio/webm' });
+    let blob = new Blob(recChunks, { type: recorder.mimeType || 'audio/webm' });
     micStream.getTracks().forEach(t => t.stop());
     cancelAnimationFrame(liveRAF);
+    vad = null;
+    try{ blob = await trimSilence(blob); }catch(e){ console.warn('트리밍 실패, 원본 저장', e); }
     await saveRecording(blob);
-    await drawBlobWave(blob);
+    await renderWave(waveCanvas, blob, MY_WAVE_COLOR);
     renderRecList();
+    updateOverlay();
     $('btnRec').textContent = '● 녹음 시작';
     $('btnRec').classList.add('primary');
     $('recStatus').innerHTML = '저장되었습니다 ✓';
   };
   recorder.start();
-  $('btnRec').textContent = '■ 녹음 끝내기';
+  $('btnRec').textContent = '■ 끝내기';
   $('btnRec').classList.remove('primary');
-  $('recStatus').innerHTML = '<span class="rec-dot">●</span> 녹음 중...';
+  if($('chkAutoRec').checked){
+    vad = { t0: performance.now(), started: false, lastLoud: 0, ambient: [], thr: null };
+    $('recStatus').innerHTML = '🎧 대기 중 — 말씀을 시작하세요';
+  }else{
+    vad = null;
+    $('recStatus').innerHTML = '<span class="rec-dot">●</span> 녹음 중...';
+  }
   startLiveWave(micStream);
 };
 function stopRecording(){ if(recorder && recorder.state === 'recording') recorder.stop(); }
+
+// 음성 감지(VAD): 말이 시작되면 표시, 1.2초 이상 조용하면 자동 정지
+let vad = null;
+function vadCheck(data){
+  if(!vad) return;
+  let sum = 0;
+  for(let i = 0; i < data.length; i++){ const x = (data[i] - 128) / 128; sum += x * x; }
+  const rms = Math.sqrt(sum / data.length);
+  const now = performance.now();
+  if(now - vad.t0 < 350){ vad.ambient.push(rms); return; }   // 주변 소음 측정
+  if(vad.thr === null){
+    const base = vad.ambient.length ? vad.ambient.reduce((a, b) => a + b, 0) / vad.ambient.length : 0;
+    vad.thr = Math.max(0.02, base * 3);
+  }
+  if(rms > vad.thr){
+    if(!vad.started){
+      vad.started = true;
+      $('recStatus').innerHTML = '<span class="rec-dot">●</span> 녹음 중... (말을 멈추면 자동 저장)';
+    }
+    vad.lastLoud = now;
+  }else if(vad.started && now - vad.lastLoud > 1200){
+    stopRecording();                                          // 문장 끝 → 자동 정지
+  }else if(!vad.started && now - vad.t0 > 12000){
+    stopRecording();                                          // 12초간 무음이면 안전 정지
+  }
+}
 
 function startLiveWave(stream){
   if(!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
@@ -1398,6 +1444,7 @@ function startLiveWave(stream){
   function draw(){
     liveRAF = requestAnimationFrame(draw);
     analyser.getByteTimeDomainData(data);
+    vadCheck(data);
     wctx.fillStyle = '#0f1424'; wctx.fillRect(0, 0, W, H);
     wctx.strokeStyle = '#5b8cff'; wctx.lineWidth = 2;
     wctx.beginPath();
@@ -1456,6 +1503,81 @@ function animateCursor(canvas, audio){
   requestAnimationFrame(step);
 }
 const drawBlobWave = (blob) => renderWave(waveCanvas, blob, MY_WAVE_COLOR);
+
+// 클리어 없이 겹쳐 그리기 (오버레이용)
+async function drawWaveInto(canvas, blob, color){
+  try{
+    if(!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    const buf = await audioCtx.decodeAudioData(await blob.arrayBuffer());
+    const ch = buf.getChannelData(0);
+    const c = canvas.getContext('2d');
+    const W = canvas.width, H = canvas.height;
+    const step = Math.ceil(ch.length / W);
+    c.fillStyle = color;
+    for(let x = 0; x < W; x++){
+      let min = 1, max = -1;
+      for(let i = x * step; i < (x + 1) * step && i < ch.length; i++){
+        if(ch[i] < min) min = ch[i];
+        if(ch[i] > max) max = ch[i];
+      }
+      const y1 = (1 - max) / 2 * H, y2 = (1 - min) / 2 * H;
+      c.fillRect(x, y1, 1, Math.max(1, y2 - y1));
+    }
+  }catch(e){ console.warn('overlay decode 실패', e); }
+}
+// AI 파형 + 내 최근 녹음 파형을 한 캔버스에 오버랩 (각각 전체 폭으로 정규화)
+async function updateOverlay(){
+  const canvas = $('overlayCanvas');
+  clearWave(canvas);
+  if(!curLesson) return;
+  const aiBlob = await ttsCacheGet(ttsKeyForCurrent());
+  const recs = await getRecordings(curLesson.id, curIdx);
+  const myBlob = recs.length ? recs[recs.length - 1].blob : null;
+  if(aiBlob) await drawWaveInto(canvas, aiBlob, 'rgba(62,207,154,0.8)');
+  if(myBlob) await drawWaveInto(canvas, myBlob, 'rgba(91,140,255,0.6)');
+}
+
+// AudioBuffer 일부 구간 → WAV Blob (모노 16bit)
+function encodeWavFromBuffer(buf, startSec, endSec){
+  const sr = buf.sampleRate;
+  const ch = buf.getChannelData(0);
+  const s = Math.max(0, Math.floor(startSec * sr));
+  const e = Math.min(ch.length, Math.ceil(endSec * sr));
+  const n = e - s;
+  const out = new ArrayBuffer(44 + n * 2);
+  const v = new DataView(out);
+  const w = (off, str) => { for(let i = 0; i < str.length; i++) v.setUint8(off + i, str.charCodeAt(i)); };
+  w(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); w(8, 'WAVE');
+  w(12, 'fmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, sr, true); v.setUint32(28, sr * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+  w(36, 'data'); v.setUint32(40, n * 2, true);
+  let o = 44;
+  for(let i = s; i < e; i++){
+    const x = Math.max(-1, Math.min(1, ch[i]));
+    v.setInt16(o, x * 32767, true); o += 2;
+  }
+  return new Blob([out], { type: 'audio/wav' });
+}
+// 녹음 앞뒤 침묵 자동 제거 — 파형 비교 시 시간축이 맞도록
+async function trimSilence(blob){
+  if(!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  const buf = await audioCtx.decodeAudioData(await blob.arrayBuffer());
+  const ch = buf.getChannelData(0), sr = buf.sampleRate;
+  let peak = 0;
+  for(let i = 0; i < ch.length; i += 17){ const a = Math.abs(ch[i]); if(a > peak) peak = a; }
+  const thr = Math.max(0.012, peak * 0.09);
+  const win = Math.floor(sr * 0.03);
+  let first = -1, last = -1;
+  for(let i = 0; i < ch.length; i += win){
+    let m = 0;
+    for(let j = i; j < i + win && j < ch.length; j++){ const a = Math.abs(ch[j]); if(a > m) m = a; }
+    if(m > thr){ if(first < 0) first = i; last = i + win; }
+  }
+  if(first < 0) return blob;
+  const s = Math.max(0, first / sr - 0.15), e = Math.min(buf.duration, last / sr + 0.25);
+  if(e - s < 0.25) return blob;
+  return encodeWavFromBuffer(buf, s, e);
+}
 
 async function renderRecList(){
   const box = $('recList');
