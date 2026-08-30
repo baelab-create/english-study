@@ -243,6 +243,28 @@
         <label>TTS 모델 (✨ AI 원어민 듣기)</label>
         <input type="text" id="inpTtsModel" placeholder="gemini-3.1-flash-tts-preview">
       </div>
+      <div class="field">
+        <label>구간 재생 여유분 <span class="hint">(문장 앞뒤로 조금 더 재생해서 잘림을 방지)</span></label>
+        <div class="row">
+          <span class="hint">앞</span>
+          <select id="selPadStart" style="width:auto;">
+            <option value="0">0초</option>
+            <option value="0.3">0.3초</option>
+            <option value="0.5" selected>0.5초</option>
+            <option value="0.8">0.8초</option>
+            <option value="1">1초</option>
+          </select>
+          <span class="hint">뒤</span>
+          <select id="selPadEnd" style="width:auto;">
+            <option value="0">0초</option>
+            <option value="0.3">0.3초</option>
+            <option value="0.5">0.5초</option>
+            <option value="0.7" selected>0.7초</option>
+            <option value="1">1초</option>
+            <option value="1.5">1.5초</option>
+          </select>
+        </div>
+      </div>
       <button class="primary" id="btnSaveSettings">저장</button>
       <span class="hint" id="saveMsg" style="margin-left:10px;"></span>
     </div>
@@ -579,6 +601,8 @@ function loadSettingsUI(){
   const saved = LS.get('es_model', DEFAULT_MODELS[0]);
   fillModelSelect(LS.get('es_modelList', DEFAULT_MODELS), saved);
   $('inpTtsModel').value = LS.get('es_ttsModel', DEFAULT_TTS_MODEL);
+  $('selPadStart').value = String(LS.get('es_padStart', 0.5));
+  $('selPadEnd').value = String(LS.get('es_padEnd', 0.7));
 }
 function fillModelSelect(models, selected){
   const sel = $('selModel');
@@ -600,6 +624,8 @@ $('btnSaveSettings').onclick = () => {
   LS.set('es_apiKey', $('inpApiKey').value.trim());
   LS.set('es_model', $('selModel').value);
   LS.set('es_ttsModel', $('inpTtsModel').value.trim() || DEFAULT_TTS_MODEL);
+  LS.set('es_padStart', parseFloat($('selPadStart').value));
+  LS.set('es_padEnd', parseFloat($('selPadEnd').value));
   $('saveMsg').textContent = '저장되었습니다 ✓';
   setTimeout(()=> $('saveMsg').textContent = '', 2500);
 };
@@ -1069,17 +1095,21 @@ function playSegment(times){
     return;
   }
   repeatLeft = (times || 1) - 1;
+  // 구간 여유분(패딩): 타임스탬프 오차와 YouTube 시작 지연을 흡수 — 저장된 시간은 건드리지 않음
+  const padS = parseFloat(LS.get('es_padStart', 0.5)), padE = parseFloat(LS.get('es_padEnd', 0.7));
+  const segFrom = Math.max(0, s.start - padS);
+  const segTo = dur > 3 ? Math.min(s.end + padE, dur - 0.1) : s.end + padE;
   player.setPlaybackRate(parseFloat($('selRate').value));
-  player.seekTo(s.start, true);
+  player.seekTo(segFrom, true);
   player.playVideo();
   clearInterval(segTimer);
   segTimer = setInterval(() => {
     if(!playerReady) return;
     const t = player.getCurrentTime();
-    if(t >= s.end){
+    if(t >= segTo){
       if(repeatLeft > 0){
         repeatLeft--;
-        player.seekTo(s.start, true);
+        player.seekTo(segFrom, true);
       }else{
         player.pauseVideo();
         clearInterval(segTimer);
