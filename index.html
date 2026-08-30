@@ -154,6 +154,12 @@
   .adjust{display:flex; gap:6px; align-items:center; font-size:12.5px; color:var(--sub); flex-wrap:wrap; margin-top:10px;}
   .timecode{font-variant-numeric:tabular-nums; font-size:12.5px; color:var(--sub);}
   canvas.wave{width:100%; height:64px; background:#0f1424; border-radius:10px; display:block;}
+  .cmp-block{margin-bottom:16px;}
+  .cmp-block:last-of-type{margin-bottom:0;}
+  .cmp-head{display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:8px;}
+  .cmp-label{font-weight:800; font-size:13.5px;}
+  .cmp-label.ai{color:#0e9f72;}
+  .cmp-label.me{color:var(--accent);}
   .rec-list{margin-top:10px; display:flex; flex-direction:column; gap:6px;}
   .rec-item{display:flex; align-items:center; gap:8px; font-size:13px; color:var(--sub);}
   .rec-dot{color:var(--red); animation:blink 1s infinite;}
@@ -326,21 +332,7 @@
           <option value="0.75">0.75x</option>
           <option value="1" selected>1.0x</option>
         </select>
-      </div>
-
-      <div class="controls">
-        <button class="primary" id="btnAiTts">✨ AI 원어민 듣기</button>
-        <select id="selVoice" style="width:auto;">
-          <option value="Kore">👩 여성</option>
-          <option value="Puck">👨 남성</option>
-        </select>
-        <select id="selTtsMode" style="width:auto;">
-          <option value="natural">🗣 자연스럽게</option>
-          <option value="slow">🐢 천천히 (학습용)</option>
-          <option value="expressive">🎭 감정 살려서</option>
-        </select>
         <button class="ghost" id="btnTts">브라우저 TTS</button>
-        <button id="btnReview">☆ 복습에 저장</button>
       </div>
 
       <div class="adjust">
@@ -360,14 +352,40 @@
     </div>
 
     <div class="card">
-      <h2>🎤 내 발음 녹음</h2>
-      <div class="controls" style="margin-top:0; margin-bottom:12px;">
-        <button class="primary" id="btnRec">● 녹음 시작</button>
-        <span id="recStatus" class="hint"></span>
+      <h2>🗣 발음 비교 연습</h2>
+
+      <div class="cmp-block">
+        <div class="cmp-head">
+          <span class="cmp-label ai">✨ AI 원어민</span>
+          <button class="primary small" id="btnAiTts">▶ 듣기</button>
+          <select id="selVoice" style="width:auto;">
+            <option value="Kore">👩 여성</option>
+            <option value="Puck">👨 남성</option>
+          </select>
+          <select id="selTtsMode" style="width:auto;">
+            <option value="natural">🗣 자연스럽게</option>
+            <option value="slow">🐢 천천히</option>
+            <option value="expressive">🎭 감정 살려서</option>
+          </select>
+          <button class="small" id="btnReview">☆ 복습에 저장</button>
+        </div>
+        <canvas class="wave" id="aiWaveCanvas" width="720" height="64"></canvas>
       </div>
-      <canvas class="wave" id="waveCanvas" width="720" height="64"></canvas>
-      <div class="rec-list" id="recList"></div>
-      <p class="hint" style="margin-top:8px;">문장당 최근 3개까지 자동 보관됩니다.</p>
+
+      <div class="cmp-block">
+        <div class="cmp-head">
+          <span class="cmp-label me">🎤 내 발음</span>
+          <button class="primary small" id="btnRec">● 녹음 시작</button>
+          <span id="recStatus" class="hint"></span>
+        </div>
+        <canvas class="wave" id="waveCanvas" width="720" height="64"></canvas>
+        <div class="rec-list" id="recList"></div>
+      </div>
+
+      <p class="hint" style="margin-top:10px;">
+        파형의 <b>산이 큰 곳이 강세(stress)</b>, 골은 쉼입니다. AI 파형(초록)의 리듬 — 산·골의 위치와 크기 — 을 보며 따라 읽고,
+        내 파형(파랑)과 모양을 비교해 보세요. 문장당 녹음은 최근 3개까지 보관됩니다.
+      </p>
     </div>
     </div><!-- /.study-right -->
     </div><!-- /.study-cols -->
@@ -1075,6 +1093,7 @@ function renderSentence(){
   stopSegment(); stopTts();
   saveProgress(curLesson.id, { idx: curIdx });
   renderRecList();
+  refreshAiWave();
   renderSidebar();
 }
 function fmtTime(t){
@@ -1218,12 +1237,25 @@ async function fetchGeminiTts(text, voice, mode){
   const rateMatch = (part.inlineData.mimeType || '').match(/rate=(\d+)/);
   return pcm16ToWavBlob(part.inlineData.data, rateMatch ? parseInt(rateMatch[1]) : 24000);
 }
+function ttsKeyForCurrent(){
+  return LS.get('es_ttsModel', DEFAULT_TTS_MODEL) + '|' + $('selVoice').value + '|' + $('selTtsMode').value + '|' + curSent().english;
+}
+// 캐시에 이미 있는 AI 음성이면 파형을 미리 보여줌
+async function refreshAiWave(){
+  if(!curLesson) return;
+  const blob = await ttsCacheGet(ttsKeyForCurrent());
+  if(blob) renderWave(aiWaveCanvas, blob, AI_WAVE_COLOR);
+  else clearWave(aiWaveCanvas);
+}
+$('selVoice').onchange = refreshAiWave;
+$('selTtsMode').onchange = refreshAiWave;
+
 $('btnAiTts').onclick = async () => {
   stopTts(); stopSegment();
   const text = curSent().english;
   const voice = $('selVoice').value;
   const mode = $('selTtsMode').value;
-  const cacheKey = LS.get('es_ttsModel', DEFAULT_TTS_MODEL) + '|' + voice + '|' + mode + '|' + text;
+  const cacheKey = ttsKeyForCurrent();
   const btn = $('btnAiTts');
   try{
     let blob = await ttsCacheGet(cacheKey);
@@ -1233,13 +1265,15 @@ $('btnAiTts').onclick = async () => {
       blob = await fetchGeminiTts(text, voice, mode);
       await ttsCachePut(cacheKey, blob);
     }
+    await renderWave(aiWaveCanvas, blob, AI_WAVE_COLOR);
     aiAudio = new Audio(URL.createObjectURL(blob));
+    animateCursor(aiWaveCanvas, aiAudio);
     aiAudio.play();
   }catch(e){
     alert('AI 음성 생성 실패: ' + e.message);
   }finally{
     btn.disabled = false;
-    btn.textContent = '✨ AI 원어민 듣기';
+    btn.textContent = '▶ 듣기';
   }
 };
 $('btnTts').onclick = () => {
@@ -1376,15 +1410,23 @@ function startLiveWave(stream){
   }
   draw();
 }
-async function drawBlobWave(blob){
+const AI_WAVE_COLOR = '#3ecf9a', MY_WAVE_COLOR = '#5b8cff', WAVE_BG = '#0f1424';
+const aiWaveCanvas = $('aiWaveCanvas');
+function clearWave(canvas){
+  const c = canvas.getContext('2d');
+  c.fillStyle = WAVE_BG; c.fillRect(0, 0, canvas.width, canvas.height);
+  canvas._snapshot = null; canvas._dur = 0;
+}
+async function renderWave(canvas, blob, color){
   try{
     if(!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
     const buf = await audioCtx.decodeAudioData(await blob.arrayBuffer());
     const ch = buf.getChannelData(0);
-    const W = waveCanvas.width, H = waveCanvas.height;
+    const c = canvas.getContext('2d');
+    const W = canvas.width, H = canvas.height;
     const step = Math.ceil(ch.length / W);
-    wctx.fillStyle = '#0f1424'; wctx.fillRect(0, 0, W, H);
-    wctx.fillStyle = '#5b8cff';
+    c.fillStyle = WAVE_BG; c.fillRect(0, 0, W, H);
+    c.fillStyle = color;
     for(let x = 0; x < W; x++){
       let min = 1, max = -1;
       for(let i = x * step; i < (x + 1) * step && i < ch.length; i++){
@@ -1392,10 +1434,28 @@ async function drawBlobWave(blob){
         if(ch[i] > max) max = ch[i];
       }
       const y1 = (1 - max) / 2 * H, y2 = (1 - min) / 2 * H;
-      wctx.fillRect(x, y1, 1, Math.max(1, y2 - y1));
+      c.fillRect(x, y1, 1, Math.max(1, y2 - y1));
     }
+    canvas._snapshot = c.getImageData(0, 0, W, H);
+    canvas._dur = buf.duration;
   }catch(e){ console.warn('waveform decode 실패', e); }
 }
+// 재생 중 파형 위에 진행 커서 표시
+function animateCursor(canvas, audio){
+  const c = canvas.getContext('2d');
+  function step(){
+    if(!canvas._snapshot) return;
+    c.putImageData(canvas._snapshot, 0, 0);
+    if(audio.paused || audio.ended) return;
+    const dur = canvas._dur || audio.duration || 1;
+    const x = Math.min(canvas.width - 2, (audio.currentTime / dur) * canvas.width);
+    c.fillStyle = 'rgba(255,255,255,.9)';
+    c.fillRect(x, 0, 2, canvas.height);
+    requestAnimationFrame(step);
+  }
+  requestAnimationFrame(step);
+}
+const drawBlobWave = (blob) => renderWave(waveCanvas, blob, MY_WAVE_COLOR);
 
 async function renderRecList(){
   const box = $('recList');
@@ -1410,14 +1470,16 @@ async function renderRecList(){
       <span>녹음 ${recs.length - i} · ${when.getMonth()+1}/${when.getDate()} ${String(when.getHours()).padStart(2,'0')}:${String(when.getMinutes()).padStart(2,'0')}</span>
       <button class="small ghost">파형</button>`;
     const [btnPlay, btnWave] = div.querySelectorAll('button');
-    btnPlay.onclick = () => { new Audio(URL.createObjectURL(r.blob)).play(); };
-    btnWave.onclick = () => drawBlobWave(r.blob);
+    btnPlay.onclick = async () => {
+      await renderWave(waveCanvas, r.blob, MY_WAVE_COLOR);
+      const a = new Audio(URL.createObjectURL(r.blob));
+      animateCursor(waveCanvas, a);
+      a.play();
+    };
+    btnWave.onclick = () => renderWave(waveCanvas, r.blob, MY_WAVE_COLOR);
     box.appendChild(div);
   });
-  if(!recs.length){
-    // 파형 캔버스 초기화
-    wctx.fillStyle = '#0f1424'; wctx.fillRect(0, 0, waveCanvas.width, waveCanvas.height);
-  }
+  if(!recs.length) clearWave(waveCanvas);
 }
 
 // ---------- 백업 ----------
