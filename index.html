@@ -277,6 +277,27 @@
     </div>
 
     <div class="card">
+      <h2>🔗 여러 컴퓨터에서 교재 목록 공유</h2>
+      <p class="hint" style="margin-bottom:10px;">
+        교재의 <b>YouTube 링크 목록만</b> 내 GitHub 계정(비공개 Gist)에 저장해서, 어느 컴퓨터에서 접속해도 같은 교재 목록이 보입니다.
+        분석 데이터(해석·단어)는 각 컴퓨터에서 따로 분석해 저장됩니다.
+      </p>
+      <div class="field">
+        <label>GitHub 토큰
+          <span class="hint">(gist 권한만 체크 — <a href="https://github.com/settings/tokens/new?scopes=gist&description=english-study-sync" target="_blank" rel="noopener">여기서 토큰 만들기</a> → Generate 후 복사)</span>
+        </label>
+        <div class="row">
+          <input type="password" id="inpGhToken" placeholder="ghp_...">
+          <button class="small ghost" id="btnToggleGh">보기</button>
+        </div>
+      </div>
+      <div class="row">
+        <button class="primary" id="btnSaveGh">저장 후 동기화</button>
+        <span class="hint" id="syncStatus"></span>
+      </div>
+    </div>
+
+    <div class="card">
       <h2>백업</h2>
       <p class="hint" style="margin-bottom:10px;">교재·진도 전체를 JSON 파일 하나로 저장/복원합니다. (녹음 파일은 제외)</p>
       <div class="row">
@@ -582,7 +603,9 @@ function renderSidebar(){
   const box = $('navLessons');
   box.innerHTML = '';
   const list = getLessons();
-  if(!list.length){
+  const analyzedSet = new Set(list.map(l => l.videoId));
+  const pendingLinks = getSharedLinks().filter(s => !analyzedSet.has(s.videoId));
+  if(!list.length && !pendingLinks.length){
     box.innerHTML = '<div class="nav-empty">아직 교재가 없습니다</div>';
     return;
   }
@@ -598,6 +621,20 @@ function renderSidebar(){
         <div class="nav-sub">${Math.min((prog.idx||0)+1, l.count)}/${l.count}문장</div>
       </div>`;
     div.onclick = () => { openStudy(l.id); closeSidebarMobile(); };
+    box.appendChild(div);
+  });
+  // 미분석 공유 링크
+  pendingLinks.forEach(s => {
+    const div = document.createElement('div');
+    div.className = 'nav-item';
+    div.style.opacity = '0.6';
+    div.innerHTML = `
+      <img class="nav-thumb" src="https://i.ytimg.com/vi/${s.videoId}/mqdefault.jpg" alt="">
+      <div class="nav-meta">
+        <div class="nav-title">${escapeHtml(s.title || s.videoId)}</div>
+        <div class="nav-sub">🔗 분석 필요</div>
+      </div>`;
+    div.onclick = () => goAnalyzeShared(s);
     box.appendChild(div);
   });
 }
@@ -619,7 +656,18 @@ function loadSettingsUI(){
   $('inpTtsModel').value = LS.get('es_ttsModel', DEFAULT_TTS_MODEL);
   $('selPadStart').value = String(LS.get('es_padStart', 0.5));
   $('selPadEnd').value = String(LS.get('es_padEnd', 0.7));
+  $('inpGhToken').value = LS.get('es_ghToken', '');
 }
+$('btnToggleGh').onclick = () => {
+  const i = $('inpGhToken');
+  i.type = i.type === 'password' ? 'text' : 'password';
+  $('btnToggleGh').textContent = i.type === 'password' ? '보기' : '숨기기';
+};
+$('btnSaveGh').onclick = () => {
+  LS.set('es_ghToken', $('inpGhToken').value.trim());
+  if(!$('inpGhToken').value.trim()){ setSyncStatus('토큰이 비어 있습니다 — 동기화 꺼짐'); return; }
+  syncLinks();
+};
 function fillModelSelect(models, selected){
   const sel = $('selModel');
   sel.innerHTML = '';
@@ -670,6 +718,99 @@ $('btnLoadModels').onclick = async () => {
   }
 };
 
+// ---------- 여러 컴퓨터 링크 동기화 (GitHub 비공개 Gist) ----------
+// 공유 대상은 YouTube 링크 목록뿐 — 분석 데이터(해석·단어·녹음)는 각 PC에만 저장
+const GIST_FILENAME = 'english-study-links.json';
+function getSharedLinks(){ return LS.get('es_sharedLinks', []); }
+function saveSharedLinks(l){ LS.set('es_sharedLinks', l); }
+function setSyncStatus(t){ const el = $('syncStatus'); if(el) el.textContent = t; }
+async function gh(path, opts = {}){
+  const token = LS.get('es_ghToken', '');
+  const r = await fetch('https://api.github.com' + path, {
+    ...opts,
+    headers: {
+      'Authorization': 'Bearer ' + token,
+      'Accept': 'application/vnd.github+json',
+      ...(opts.headers || {})
+    }
+  });
+  if(!r.ok) throw new Error('GitHub ' + r.status + (r.status === 401 ? ' (토큰을 확인하세요)' : ''));
+  return r.json();
+}
+async function findGist(){
+  const id = LS.get('es_gistId', '');
+  if(id){
+    try{ return await gh('/gists/' + id); }catch(e){ LS.del('es_gistId'); }
+  }
+  const list = await gh('/gists?per_page=100');
+  const g = list.find(x => x.files && x.files[GIST_FILENAME]);
+  if(g){ LS.set('es_gistId', g.id); return await gh('/gists/' + g.id); }
+  return null;
+}
+let syncBusy = false;
+async function syncLinks(){
+  if(!LS.get('es_ghToken', '')) return;
+  if(syncBusy) return;
+  syncBusy = true;
+  setSyncStatus('동기화 중...');
+  try{
+    const g = await findGist();
+    let remote = { links: [], deleted: [] };
+    if(g){
+      try{ remote = { links: [], deleted: [], ...JSON.parse(g.files[GIST_FILENAME].content) }; }catch(e){}
+    }
+    // 1) 삭제 목록 합치기
+    const deletedSet = new Set([...(remote.deleted || []), ...LS.get('es_deletedLinks', [])]);
+    // 2) 링크 합치기 (원격 + 이 컴퓨터, 삭제된 것 제외)
+    const map = new Map();
+    [...(remote.links || []), ...getSharedLinks()].forEach(l => {
+      if(l && l.videoId && !deletedSet.has(l.videoId) && !map.has(l.videoId)) map.set(l.videoId, l);
+    });
+    // 3) 이 컴퓨터에서 분석한 교재는 항상 포함 (재분석 = 삭제 취소)
+    getLessons().forEach(l => {
+      deletedSet.delete(l.videoId);
+      const ex = map.get(l.videoId);
+      if(!ex) map.set(l.videoId, { videoId: l.videoId, title: l.title, addedAt: l.createdAt || new Date().toISOString() });
+      else if(l.title && ex.title !== l.title) ex.title = l.title;
+    });
+    const merged = [...map.values()].sort((a, b) => String(b.addedAt || '').localeCompare(String(a.addedAt || '')));
+    saveSharedLinks(merged);
+    LS.set('es_deletedLinks', [...deletedSet]);
+    const payload = JSON.stringify({ updatedAt: new Date().toISOString(), links: merged, deleted: [...deletedSet] }, null, 2);
+    if(!g){
+      const created = await gh('/gists', {
+        method: 'POST',
+        body: JSON.stringify({ description: 'English Study — 교재 링크 동기화', public: false, files: { [GIST_FILENAME]: { content: payload } } })
+      });
+      LS.set('es_gistId', created.id);
+    }else if((g.files[GIST_FILENAME].content || '') !== payload){
+      await gh('/gists/' + g.id, { method: 'PATCH', body: JSON.stringify({ files: { [GIST_FILENAME]: { content: payload } } }) });
+    }
+    setSyncStatus('✓ ' + merged.length + '개 링크 동기화됨 (' + new Date().toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' }) + ')');
+    renderLessonList(); renderSidebar();
+  }catch(e){
+    console.warn('sync 실패', e);
+    setSyncStatus('⚠️ ' + e.message);
+  }finally{
+    syncBusy = false;
+  }
+}
+function tombstoneLink(videoId){
+  saveSharedLinks(getSharedLinks().filter(s => s.videoId !== videoId));
+  const t = LS.get('es_deletedLinks', []);
+  if(!t.includes(videoId)) t.push(videoId);
+  LS.set('es_deletedLinks', t);
+  syncLinks();
+}
+// 다른 컴퓨터에서 추가된(아직 이 PC에서 분석 안 된) 링크 클릭 시
+function goAnalyzeShared(s){
+  showView('list');
+  closeSidebarMobile();
+  $('inpUrl').value = 'https://www.youtube.com/watch?v=' + s.videoId;
+  setAnalyzeStatus('링크를 채워뒀습니다 — 자막(스크립트)을 붙여넣으면 싱크가 정확해집니다. "분석"을 누르면 이 컴퓨터에 교재가 만들어집니다.');
+  window.scrollTo(0, 0);
+}
+
 // ---------- 교재 데이터 ----------
 function getLessons(){ return LS.get('es_lessons', []); }
 function saveLessonIndex(list){ LS.set('es_lessons', list); }
@@ -681,10 +822,12 @@ function saveLesson(lesson){
   saveLessonIndex(list);
 }
 function deleteLesson(id){
+  const meta = getLessons().find(l => l.id === id);
   LS.del('es_lesson_' + id);
   LS.del('es_progress_' + id);
   saveLessonIndex(getLessons().filter(l => l.id !== id));
   deleteRecordingsByLesson(id);
+  if(meta) tombstoneLink(meta.videoId);   // 공유 목록에서도 제거 (모든 컴퓨터 반영)
 }
 function getProgress(id){ return LS.get('es_progress_' + id, { idx: 0 }); }
 function saveProgress(id, p){ LS.set('es_progress_' + id, p); }
@@ -693,7 +836,9 @@ function renderLessonList(){
   const list = getLessons();
   const box = $('lessonList');
   box.innerHTML = '';
-  $('emptyHint').style.display = list.length ? 'none' : 'block';
+  const analyzedVids = new Set(list.map(l => l.videoId));
+  const pending = getSharedLinks().filter(s => !analyzedVids.has(s.videoId));
+  $('emptyHint').style.display = (list.length || pending.length) ? 'none' : 'block';
   list.forEach(l => {
     const div = document.createElement('div');
     div.className = 'lesson-item';
@@ -710,6 +855,25 @@ function renderLessonList(){
       if(confirm('이 교재를 삭제할까요? (녹음도 함께 삭제됩니다)')) { deleteLesson(l.id); renderLessonList(); renderSidebar(); }
     };
     div.onclick = () => openStudy(l.id);
+    box.appendChild(div);
+  });
+  // 다른 컴퓨터에서 추가된 링크 (이 PC에서는 아직 미분석)
+  pending.forEach(s => {
+    const div = document.createElement('div');
+    div.className = 'lesson-item';
+    div.style.opacity = '0.75';
+    div.innerHTML = `
+      <img class="lesson-thumb" src="https://i.ytimg.com/vi/${s.videoId}/mqdefault.jpg" alt="">
+      <div class="lesson-meta">
+        <div class="lesson-title">${escapeHtml(s.title || s.videoId)}</div>
+        <div class="lesson-sub">🔗 다른 컴퓨터에서 추가됨 · 클릭해서 이 컴퓨터에서 분석</div>
+      </div>
+      <button class="ghost small btn-del" title="목록에서 삭제">🗑</button>`;
+    div.querySelector('.btn-del').onclick = (e) => {
+      e.stopPropagation();
+      if(confirm('이 링크를 모든 컴퓨터의 목록에서 삭제할까요?')){ tombstoneLink(s.videoId); renderLessonList(); renderSidebar(); }
+    };
+    div.onclick = () => goAnalyzeShared(s);
     box.appendChild(div);
   });
 }
@@ -913,6 +1077,8 @@ $('btnAnalyze').onclick = async () => {
     };
     normalizeSentences(lesson);
     saveLesson(lesson);
+    LS.set('es_deletedLinks', LS.get('es_deletedLinks', []).filter(v => v !== videoId));
+    syncLinks();   // 새 링크를 공유 목록에 반영
     setAnalyzeStatus('');
     $('inpUrl').value = '';
     $('inpTranscript').value = '';
@@ -1696,6 +1862,7 @@ async function refreshStorageInfo(){
   loadSettingsUI();
   renderLessonList();
   renderSidebar();
+  syncLinks();   // 접속 시 다른 컴퓨터의 링크 목록 가져오기 (토큰 없으면 무시)
   // 재생/음성 관련 설정 기억 (다음 방문에도 유지)
   ['selRate', 'selVoice', 'selTtsMode'].forEach(id => {
     const el = $(id);
