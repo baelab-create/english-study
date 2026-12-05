@@ -361,12 +361,22 @@
       <div class="chips" id="sentVocab"></div>
       <div class="note" id="sentExpr" style="display:none;"></div>
       <div class="note pron" id="sentPron" style="display:none;"></div>
-      <div class="gram-bar">
+      <div class="gram-bar" id="gramBar">
         <button id="btnGrammar">🔍 문법·구문 자세히 보기</button>
         <span class="gram-hint" id="gramHint"></span>
       </div>
       <div class="note gram" id="sentGrammar" style="display:none;"></div>
 
+      <div class="adjust" id="nudgeRow">
+        <span>⏱ 구간 미세 조정</span>
+        <span>시작</span>
+        <button class="small ghost" data-nudge="start:-0.1" title="시작을 0.1초 앞당기기">−0.1</button>
+        <button class="small ghost" data-nudge="start:0.1" title="시작을 0.1초 늦추기">+0.1</button>
+        <span>끝</span>
+        <button class="small ghost" data-nudge="end:-0.1" title="끝을 0.1초 앞당기기">−0.1</button>
+        <button class="small ghost" data-nudge="end:0.1" title="끝을 0.1초 늦추기">+0.1</button>
+        <span class="timecode" id="nudgeInfo"></span>
+      </div>
       <div class="controls">
         <button class="primary" id="btnPlaySeg">▶ 원문 듣기</button>
         <button id="btnRepeat3">🔁 3회 반복</button>
@@ -917,7 +927,7 @@ const ANALYZE_PROMPT = `You are creating study material for a Korean learner of 
 
 Watch/listen to the video and produce the transcript split into natural spoken sentences.
 For EVERY sentence in the video, provide:
-- start / end: timestamps as strings in "M:SS" or "MM:SS" format (e.g. "2:15"), matching when the sentence is actually spoken
+- start / end: timestamps as strings in "M:SS.s" format with TENTHS of a second (e.g. "2:15.4"), matching when the sentence is actually spoken
 - english: the exact sentence as spoken
 - korean: natural Korean translation (자연스러운 한국어)
 - vocabulary: 0-4 key words/phrases with concise Korean meanings (only genuinely useful ones)
@@ -929,7 +939,7 @@ Cover the whole video in order. Do not skip sentences. Also provide a short titl
 TIMING RULES (critical):
 - Timestamps must be aligned to the AUDIO — the exact moment the words are actually spoken.
 - start = when the first word of the sentence begins to be heard. end = when the last word finishes.
-- Use the "M:SS" format (e.g. "0:12", "2:15"). Never estimate timing from reading speed or text length.
+- Use the "M:SS.s" format with tenths of a second (e.g. "0:12.3", "2:15.8"). Do NOT round to whole seconds — give the precise instant: start = the moment the first word begins to sound, end = the moment the last word stops sounding. Never estimate timing from reading speed or text length.
 - Intro music, title cards, or silence must NOT be counted as part of the first sentence.
 - Consecutive sentences should connect: the next sentence's start should be at or right after the previous sentence's end.
 - Timestamps must NEVER exceed the actual duration of the video. Before answering, verify that the last sentence's end time is within the video's real length.`;
@@ -943,7 +953,7 @@ const RESPONSE_SCHEMA = {
       items: {
         type: "OBJECT",
         properties: {
-          start: { type: "STRING", description: "Timestamp. Video mode: M:SS format. Transcript mode: copy the given seconds number exactly, as a string." },
+          start: { type: "STRING", description: "Timestamp. Video mode: M:SS.s format with tenths of a second (e.g. 2:15.4). Transcript mode: copy the given seconds number exactly, as a string." },
           end: { type: "STRING", description: "Same format as start." },
           english: { type: "STRING" },
           korean: { type: "STRING" },
@@ -958,7 +968,7 @@ const RESPONSE_SCHEMA = {
           expression: { type: "STRING" },
           pronunciation: { type: "STRING" }
         },
-        required: ["start", "end", "english", "korean"]
+        required: ["start", "end", "english", "korean", "vocabulary", "expression", "pronunciation"]
       }
     }
   },
@@ -1043,7 +1053,7 @@ function setAnalyzeStatus(html){
 // ---------- Gemini 호출 공통 ----------
 // 긴 영상/자막/스크립트를 한 번에 보내면 모델 출력 한도(약 65,000토큰)에 걸려
 // 앞부분만 분석되고 끊긴다. 그래서 전부 "구간으로 나눠 여러 번 호출 → 합치기" 방식으로 처리한다.
-const SEG_SEC = 300;       // 영상 한 구간 길이(초)
+const SEG_SEC = 180;       // 영상 한 구간 길이(초)
 const SEG_OVERLAP = 15;    // 구간 끝에 걸친 문장을 끝까지 듣기 위한 여유(초)
 const MIN_SEG_SEC = 60;    // 출력 한도 초과 시 이 길이까지 반으로 쪼개 재시도
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -1056,14 +1066,38 @@ async function callGeminiJson(parts, schema){
     generationConfig: { responseMimeType: 'application/json', responseSchema: schema, maxOutputTokens: 65536 }
   };
   for(let attempt = 0; ; attempt++){
-    let r, data;
+    let r, data, text = '', finish = null;
     try{
-      r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key)}`, {
+      // 스트리밍(SSE)으로 받는다 — 긴 응답을 한 번에 기다리면 중간에 연결이 끊기는 일이 있어서
+      r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:streamGenerateContent?alt=sse`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
         body: JSON.stringify(body)
       });
-      data = await r.json();
+      if(!r.ok){
+        data = await r.json().catch(() => ({}));
+      }else{
+        const reader = r.body.getReader();
+        const dec = new TextDecoder();
+        let buf = '';
+        const eat = line => {
+          if(!line.startsWith('data:')) return;
+          let ev; try{ ev = JSON.parse(line.slice(5)); }catch(e){ return; }
+          const c = ev.candidates && ev.candidates[0];
+          if(!c) return;
+          if(c.content && c.content.parts) text += c.content.parts.map(p => p.thought ? '' : (p.text || '')).join('');
+          if(c.finishReason) finish = c.finishReason;
+        };
+        for(;;){
+          const { done, value } = await reader.read();
+          if(done) break;
+          buf += dec.decode(value, { stream: true });
+          const lines = buf.split(/\r?\n/);
+          buf = lines.pop();
+          lines.forEach(eat);
+        }
+        eat(buf);
+      }
     }catch(e){
       if(attempt < 2){ await sleep(4000 * (attempt + 1)); continue; }
       throw new Error('네트워크 오류: ' + e.message);
@@ -1075,11 +1109,9 @@ async function callGeminiJson(parts, schema){
       err.status = r.status;
       throw err;
     }
-    const cand = data.candidates && data.candidates[0];
-    const text = cand && cand.content && cand.content.parts && cand.content.parts.map(p => p.text || '').join('');
-    const cut = !!cand && cand.finishReason === 'MAX_TOKENS';
+    const cut = finish === 'MAX_TOKENS';
     if(!text){
-      const err = new Error('모델 응답이 비어 있습니다. (finishReason: ' + (cand && cand.finishReason) + ')');
+      const err = new Error('모델 응답이 비어 있습니다. (finishReason: ' + finish + ')');
       err.truncated = cut;
       throw err;
     }
@@ -1162,7 +1194,7 @@ SEGMENT RULES (critical):
 - You are given ONLY ONE PART of a longer video: from ${fmtTs(a)} to about ${fmtTs(b)} of the full video. Other parts are processed separately.
 - Transcribe EVERY sentence that STARTS between ${fmtTs(a)} and ${fmtTs(b)}. If the last such sentence runs a little past ${fmtTs(b)}, finish it. Do not stop early and do not summarize.
 - ${a > 0 ? 'Skip a sentence that was already in progress at ' + fmtTs(a) + ' (it belongs to the previous part).' : 'Start from the very first spoken sentence.'}
-- All timestamps must be ABSOLUTE positions in the full original video (so they fall between ${fmtTs(a)} and about ${fmtTs(b + SEG_OVERLAP)}), in "M:SS" or "H:MM:SS" format. Do NOT restart from 0:00 for this part.
+- All timestamps must be ABSOLUTE positions in the full original video (so they fall between ${fmtTs(a)} and about ${fmtTs(b + SEG_OVERLAP)}), in "M:SS.s" (or "H:MM:SS.s") format with tenths of a second. Do NOT restart from 0:00 for this part.
 - If nobody speaks in this part, return an empty "sentences" array.`;
 }
 
@@ -1236,7 +1268,7 @@ async function analyzeVideo(videoId, onStatus){
     const ranges = Array.from({ length: n }, (_, i) => [Math.round(i * len), i === n - 1 ? Math.ceil(dur) : Math.round((i + 1) * len)]);
     const label = `영상 길이 ${fmtTs(dur)} — ${n}개 구간으로 나눠 분석합니다`;
     onStatus(`${label}... (0/${n} 완료)`);
-    const res = await runPool(ranges, r => analyzeVideoSegment(videoId, r[0], r[1]), 2,
+    const res = await runPool(ranges, r => analyzeVideoSegment(videoId, r[0], r[1]), 3,
       (done, total) => onStatus(`${label}... (${done}/${total} 완료)`));
     res.forEach((r, i) => {
       if(r.ok) results.push(r.value);
@@ -1346,6 +1378,7 @@ $('btnAnalyze').onclick = async () => {
       createdAt: new Date().toISOString(),
       normalized: true,
       fromTranscript: !!transcriptChunks,
+      precise: !transcriptChunks,   // 0.1초 단위 타임스탬프로 분석한 교재
       sentences: result.sentences
     };
     normalizeSentences(lesson);
@@ -1419,7 +1452,7 @@ function normalizeSentences(lesson){
     if(next){
       const nextStart = Math.max(0, +next.start || 0);
       const gap = nextStart - s.end;
-      if(gap > 0 && gap < 2) s.end = nextStart;      // 작은 틈은 메움
+      if(!lesson.precise && gap > 0 && gap < 2) s.end = nextStart;      // (1초 단위 교재만) 작은 틈은 메움
       if(s.end > nextStart && nextStart > s.start) s.end = nextStart; // 겹침은 잘라냄
     }
   });
@@ -1575,18 +1608,25 @@ Return:
 function persistCurLesson(){ LS.set('es_lesson_' + curLesson.id, curLesson); }   // 목록 순서를 바꾸지 않고 저장
 function isLongSentence(s){ return String(s.english || '').trim().split(/\s+/).length >= 14; }
 
+let gramAutoTimer = null;
 function renderGrammar(){
   const s = curSent();
   const box = $('sentGrammar'), btn = $('btnGrammar'), hint = $('gramHint');
   const g = s.grammar;
+  clearTimeout(gramAutoTimer);
+  // 해설은 항상 펼쳐서 보여 준다. 아직 없는 문장은 잠깐 머무르면 자동으로 만든다
+  // (빠르게 넘기는 중이거나 이어서 재생 중에는 만들지 않음 — 불필요한 API 호출 방지)
+  if(!g && !s._gramLoading && !s._gramFailed && !continuousMode && LS.get('es_apiKey', '')){
+    gramAutoTimer = setTimeout(() => { if(curSent() === s && !continuousMode) loadGrammar(false, true); }, 800);
+  }
+  btn.style.display = g ? 'none' : '';
   btn.disabled = !!s._gramLoading;
-  btn.innerHTML = s._gramLoading ? '<span class="spinner"></span>문법·구문 해설을 만드는 중...'
-    : g ? (s._gramHidden ? '🔍 문법·구문 해설 펼치기' : '🔍 문법·구문 해설 접기')
-    : '🔍 문법·구문 자세히 보기';
+  btn.innerHTML = s._gramLoading ? '<span class="spinner"></span>문법·구문 해설을 만드는 중...' : '🔍 문법·구문 자세히 보기';
   hint.textContent = (!g && !s._gramLoading && isLongSentence(s)) ? '긴 문장이에요 — 구조를 끊어서 살펴보세요' : '';
+  $('gramBar').style.display = g ? 'none' : '';
   box.innerHTML = '';
-  box.style.display = (g && !s._gramHidden) ? 'block' : 'none';
-  if(!g || s._gramHidden) return;
+  box.style.display = g ? 'block' : 'none';
+  if(!g) return;
   let html = '';
   if((g.chunks || []).length){
     html += '<div class="gram-sec">✂️ 끊어 읽기 (문장 구조)</div>';
@@ -1602,29 +1642,30 @@ function renderGrammar(){
   box.innerHTML = html;
   $('btnGrammarRedo').onclick = () => loadGrammar(true);
 }
-async function loadGrammar(force){
+async function loadGrammar(force, auto){
   const s = curSent(), lesson = curLesson;
   if(s._gramLoading) return;
-  if(s.grammar && !force){ s._gramHidden = !s._gramHidden; renderGrammar(); return; }
-  if(!LS.get('es_apiKey', '')){ alert('먼저 설정에서 Gemini API 키를 입력해 주세요.'); return; }
+  if(s.grammar && !force) return;
+  if(!LS.get('es_apiKey', '')){ if(!auto) alert('먼저 설정에서 Gemini API 키를 입력해 주세요.'); return; }
   const i = lesson.sentences.indexOf(s);
   s._gramLoading = true;
-  renderGrammar();
+  delete s._gramFailed;
+  if(force){ $('btnGrammarRedo').disabled = true; $('btnGrammarRedo').textContent = '다시 만드는 중...'; }
+  else renderGrammar();
   try{
     const g = await callGeminiJson([{ text: grammarPrompt(s, lesson.sentences[i - 1], lesson.sentences[i + 1]) }], GRAMMAR_SCHEMA);
     s.grammar = { chunks: g.chunks || [], points: g.points || [], literal: g.literal || '' };
-    s._gramHidden = false;
   }catch(e){
     console.error(e);
-    alert('문법·구문 해설을 만들지 못했습니다: ' + e.message);
+    s._gramFailed = true;   // 자동 생성이 실패하면 반복 호출하지 않고 버튼으로 다시 시도하게 둠
+    if(!auto) alert('문법·구문 해설을 만들지 못했습니다: ' + e.message);
   }finally{
     delete s._gramLoading;
-    if(curLesson === lesson){
-      persistCurLesson();
-      if(curSent() === s) renderGrammar();   // 그사이 다른 문장으로 넘어갔으면 화면은 건드리지 않음
-    }else{
-      LS.set('es_lesson_' + lesson.id, lesson);
-    }
+    if(s.grammar) delete s._gramFailed;
+    const failed = s._gramFailed; delete s._gramFailed;
+    LS.set('es_lesson_' + lesson.id, lesson);
+    if(failed) s._gramFailed = true;   // 화면용 표시는 저장하지 않음
+    if(curLesson === lesson && curSent() === s) renderGrammar();   // 그사이 다른 문장으로 넘어갔으면 화면은 건드리지 않음
   }
 }
 $('btnGrammar').onclick = () => loadGrammar(false);
@@ -1650,6 +1691,7 @@ function renderSentence(){
   pr.textContent = s.pronunciation ? '🗣 ' + s.pronunciation : '';
   renderGrammar();
   $('segTime').textContent = fmtTime(s.start) + ' → ' + fmtTime(s.end);
+  $('nudgeInfo').textContent = '';
   updateReviewBtn();
   if(continuousMode){
     stopTts();
@@ -1668,10 +1710,28 @@ function fmtTime(t){
   const m = Math.floor(t / 60), s = (t % 60).toFixed(1);
   return m + ':' + String(s).padStart(4, '0');
 }
+// 문장별 구간 미세 조정 — 0.1초씩 옮겨 저장하고 바로 다시 들려줌
+document.querySelectorAll('[data-nudge]').forEach(b => {
+  b.onclick = () => {
+    const [field, delta] = b.dataset.nudge.split(':');
+    const s = curSent();
+    const v = Math.round((s[field] + parseFloat(delta)) * 10) / 10;
+    if(field === 'start' && (v < 0 || v >= s.end - 0.2)) return;
+    if(field === 'end' && v <= s.start + 0.2) return;
+    s[field] = v;
+    s.adjusted = true;
+    LS.set('es_lesson_' + curLesson.id, curLesson);
+    $('segTime').textContent = fmtTime(s.start) + ' → ' + fmtTime(s.end);
+    $('nudgeInfo').textContent = '저장됨';
+    renderScriptList();
+    playSegment(1);
+  };
+});
 $('btnPrev').onclick = () => { if(curIdx > 0){ curIdx--; renderSentence(); } };
 $('btnNext').onclick = () => { if(curIdx < curLesson.sentences.length - 1){ curIdx++; renderSentence(); } };
 
 // ---------- 구간 재생 ----------
+const PRECISE_PAD_START = 0.15, PRECISE_PAD_END = 0.25;
 function playSegment(times){
   if(!playerReady){ alert('플레이어가 아직 준비되지 않았습니다. 잠시 후 다시 시도해 주세요.'); return; }
   const s = curSent();
@@ -1683,7 +1743,9 @@ function playSegment(times){
   cancelContinuous();
   repeatLeft = (times || 1) - 1;
   // 구간 여유분(패딩): 타임스탬프 오차와 YouTube 시작 지연을 흡수 — 저장된 시간은 건드리지 않음
-  const padS = parseFloat(LS.get('es_padStart', 0.5)), padE = parseFloat(LS.get('es_padEnd', 0.7));
+  let padS = parseFloat(LS.get('es_padStart', 0.5)), padE = parseFloat(LS.get('es_padEnd', 0.7));
+  // 0.1초 단위로 분석한 교재는 여유분을 크게 줄여 해당 문장만 재생 (설정값이 더 작으면 그 값 사용)
+  if(curLesson.precise){ padS = Math.min(padS, PRECISE_PAD_START); padE = Math.min(padE, PRECISE_PAD_END); }
   const segFrom = Math.max(0, s.start - padS);
   const segTo = dur > 3 ? Math.min(s.end + padE, dur - 0.1) : s.end + padE;
   player.setPlaybackRate(parseFloat($('selRate').value));
@@ -1703,7 +1765,7 @@ function playSegment(times){
         segTimer = null;
       }
     }
-  }, 100);
+  }, 30);
 }
 function stopSegment(){
   clearInterval(segTimer); segTimer = null; repeatLeft = 0;
