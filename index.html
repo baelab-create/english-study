@@ -248,7 +248,7 @@
       </div>
       <div class="field">
         <label>TTS 모델 (✨ AI 원어민 듣기)</label>
-        <input type="text" id="inpTtsModel" placeholder="gemini-3.1-flash-tts-preview">
+        <input type="text" id="inpTtsModel" placeholder="gemini-3.8-flash-tts">
       </div>
       <div class="field">
         <label>구간 재생 여유분 <span class="hint">(문장 앞뒤로 조금 더 재생해서 잘림을 방지)</span></label>
@@ -640,15 +640,19 @@ function renderSidebar(){
 }
 
 // ---------- 설정 ----------
-const DEFAULT_MODELS = ['gemini-3.6-flash', 'gemini-3.6-pro'];
-// 구버전 모델명이 저장되어 있으면 최신 기본값으로 교체
+const DEFAULT_MODELS = ['gemini-3.8-flash', 'gemini-3.1-pro-preview', 'gemini-3.6-flash'];
+const DEFAULT_TTS_MODEL = 'gemini-3.8-flash-tts';
+const LEGACY_TTS_MODEL = 'gemini-3.1-flash-tts-preview';
+// 예전 기본 모델이 저장되어 있으면 최신 기본값으로 1회 교체 (사용자가 이후 직접 고른 값은 건드리지 않음)
 (function migrateModel(){
+  if(LS.get('es_modelMigr', 0) >= 2) return;
   const m = LS.get('es_model', '');
-  if(/gemini-2\.5|gemini-2\.0|gemini-1\./.test(m)) LS.set('es_model', DEFAULT_MODELS[0]);
+  if(/gemini-2\.5|gemini-2\.0|gemini-1\.|^gemini-3\.6-(flash|pro)$/.test(m)) LS.set('es_model', DEFAULT_MODELS[0]);
   const list = LS.get('es_modelList', null);
-  if(list && list.every(n => /gemini-2\.5|gemini-2\.0|gemini-1\./.test(n))) LS.del('es_modelList');
+  if(list && !list.includes(DEFAULT_MODELS[0])) LS.del('es_modelList');
+  if(LS.get('es_ttsModel', '') === LEGACY_TTS_MODEL) LS.del('es_ttsModel');
+  LS.set('es_modelMigr', 2);
 })();
-const DEFAULT_TTS_MODEL = 'gemini-3.1-flash-tts-preview';
 function loadSettingsUI(){
   $('inpApiKey').value = LS.get('es_apiKey', '');
   const saved = LS.get('es_model', DEFAULT_MODELS[0]);
@@ -1013,13 +1017,286 @@ function setAnalyzeStatus(html){
   el.innerHTML = html || '';
 }
 
+// ---------- Gemini 호출 공통 ----------
+// 긴 영상/자막/스크립트를 한 번에 보내면 모델 출력 한도(약 65,000토큰)에 걸려
+// 앞부분만 분석되고 끊긴다. 그래서 전부 "구간으로 나눠 여러 번 호출 → 합치기" 방식으로 처리한다.
+const SEG_SEC = 300;       // 영상 한 구간 길이(초)
+const SEG_OVERLAP = 15;    // 구간 끝에 걸친 문장을 끝까지 듣기 위한 여유(초)
+const MIN_SEG_SEC = 60;    // 출력 한도 초과 시 이 길이까지 반으로 쪼개 재시도
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+async function callGeminiJson(parts, schema){
+  const key = LS.get('es_apiKey', '');
+  const model = LS.get('es_model', DEFAULT_MODELS[0]);
+  const body = {
+    contents: [{ parts }],
+    generationConfig: { responseMimeType: 'application/json', responseSchema: schema, maxOutputTokens: 65536 }
+  };
+  for(let attempt = 0; ; attempt++){
+    let r, data;
+    try{
+      r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body)
+      });
+      data = await r.json();
+    }catch(e){
+      if(attempt < 2){ await sleep(4000 * (attempt + 1)); continue; }
+      throw new Error('네트워크 오류: ' + e.message);
+    }
+    if(!r.ok){
+      // 요청 한도(429)·서버 과부하(5xx)는 잠시 기다렸다 재시도
+      if((r.status === 429 || r.status >= 500) && attempt < 2){ await sleep(r.status === 429 ? 25000 : 6000); continue; }
+      const err = new Error(data.error && data.error.message ? data.error.message : ('HTTP ' + r.status));
+      err.status = r.status;
+      throw err;
+    }
+    const cand = data.candidates && data.candidates[0];
+    const text = cand && cand.content && cand.content.parts && cand.content.parts.map(p => p.text || '').join('');
+    const cut = !!cand && cand.finishReason === 'MAX_TOKENS';
+    if(!text){
+      const err = new Error('모델 응답이 비어 있습니다. (finishReason: ' + (cand && cand.finishReason) + ')');
+      err.truncated = cut;
+      throw err;
+    }
+    try{
+      return JSON.parse(text);
+    }catch(e){
+      // JSON이 중간에 끊긴 경우 = 출력 한도 초과 → 호출한 쪽에서 더 작게 나눠 재시도
+      const err = new Error(cut ? '모델 출력 한도를 초과했습니다.' : '모델 응답(JSON)을 해석하지 못했습니다.');
+      err.truncated = true;
+      throw err;
+    }
+  }
+}
+
+// 여러 작업을 동시에 conc개씩 실행. 결과는 입력 순서대로 [{ok, value | error}]
+async function runPool(items, worker, conc, onProgress){
+  const results = new Array(items.length);
+  let next = 0, done = 0;
+  async function lane(){
+    while(next < items.length){
+      const i = next++;
+      try{ results[i] = { ok: true, value: await worker(items[i], i) }; }
+      catch(e){ console.error(e); results[i] = { ok: false, error: e }; }
+      done++;
+      if(onProgress) onProgress(done, items.length);
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(conc, items.length) }, lane));
+  return results;
+}
+
+function fmtTs(sec){
+  sec = Math.max(0, Math.round(sec));
+  const h = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60), s = sec % 60;
+  return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(s).padStart(2, '0');
+}
+
+// 영상 길이(초) 알아내기 — 숨겨진 YouTube 플레이어를 잠깐 띄워 getDuration()으로 읽는다. 실패 시 0.
+function getVideoDuration(videoId){
+  return new Promise(resolve => {
+    if(!(window.YT && window.YT.Player)) return resolve(0);
+    const holder = document.createElement('div');
+    holder.style.cssText = 'position:fixed;left:-9999px;top:0;width:320px;height:180px;opacity:0;pointer-events:none;';
+    const inner = document.createElement('div');
+    holder.appendChild(inner);
+    document.body.appendChild(holder);
+    let p = null, finished = false, poll = null;
+    const finish = d => {
+      if(finished) return;
+      finished = true;
+      clearInterval(poll); clearTimeout(timer);
+      try{ p && p.destroy(); }catch(e){}
+      holder.remove();
+      resolve(d > 0 && isFinite(d) ? d : 0);
+    };
+    const timer = setTimeout(() => finish(0), 12000);
+    try{
+      p = new YT.Player(inner, {
+        width: 320, height: 180, videoId,
+        playerVars: { playsinline: 1 },
+        events: {
+          onReady: () => {
+            poll = setInterval(() => {
+              let d = 0;
+              try{ d = p.getDuration(); }catch(e){}
+              if(d > 0) finish(d);
+            }, 300);
+          },
+          onError: () => finish(0)
+        }
+      });
+    }catch(e){ finish(0); }
+  });
+}
+
+function segmentPrompt(a, b){
+  return ANALYZE_PROMPT + `
+
+SEGMENT RULES (critical):
+- You are given ONLY ONE PART of a longer video: from ${fmtTs(a)} to about ${fmtTs(b)} of the full video. Other parts are processed separately.
+- Transcribe EVERY sentence that STARTS between ${fmtTs(a)} and ${fmtTs(b)}. If the last such sentence runs a little past ${fmtTs(b)}, finish it. Do not stop early and do not summarize.
+- ${a > 0 ? 'Skip a sentence that was already in progress at ' + fmtTs(a) + ' (it belongs to the previous part).' : 'Start from the very first spoken sentence.'}
+- All timestamps must be ABSOLUTE positions in the full original video (so they fall between ${fmtTs(a)} and about ${fmtTs(b + SEG_OVERLAP)}), in "M:SS" or "H:MM:SS" format. Do NOT restart from 0:00 for this part.
+- If nobody speaks in this part, return an empty "sentences" array.`;
+}
+
+// 영상의 [a, b) 구간 분석. 출력 한도에 걸리면 반으로 나눠 재시도.
+async function analyzeVideoSegment(videoId, a, b){
+  let parsed;
+  try{
+    parsed = await callGeminiJson([
+      { fileData: { fileUri: 'https://www.youtube.com/watch?v=' + videoId },
+        videoMetadata: { startOffset: Math.floor(a) + 's', endOffset: Math.ceil(b + SEG_OVERLAP) + 's' } },
+      { text: segmentPrompt(a, b) }
+    ], RESPONSE_SCHEMA);
+  }catch(e){
+    if(e.truncated && b - a > MIN_SEG_SEC){
+      const mid = Math.round((a + b) / 2);
+      const left = await analyzeVideoSegment(videoId, a, mid);
+      const right = await analyzeVideoSegment(videoId, mid, b);
+      return { a, b, title: left.title || right.title, sentences: mergeSegments([left, right]) };
+    }
+    throw e;
+  }
+  let sents = (parsed.sentences || [])
+    .filter(s => s && s.english)
+    .map(s => ({ ...s, start: parseTs(s.start), end: parseTs(s.end) }));
+  // 모델이 구간 기준(0:00부터)으로 시간을 적은 경우 → 전체 영상 기준으로 보정
+  if(a > 0 && sents.length){
+    const starts = sents.map(s => s.start).sort((x, y) => x - y);
+    const median = starts[Math.floor(starts.length / 2)];
+    if(median < a - 5) sents.forEach(s => { s.start += a; s.end += a; });
+  }
+  sents = sents.filter(s => s.start >= a - 5 && s.start < b + SEG_OVERLAP + 5);
+  sents.sort((x, y) => x.start - y.start);
+  return { a, b, title: parsed.title || '', sentences: sents };
+}
+
+// 구간 결과 합치기 — 경계에 걸쳐 양쪽에 모두 나온 문장은 한 번만 남긴다
+function mergeSegments(segs){
+  const norm = t => String(t || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+  const out = [];
+  segs.forEach((seg, i) => {
+    let list = seg.sentences;
+    const nextSeg = segs[i + 1];
+    if(nextSeg && nextSeg.sentences.length){
+      // 다음 구간이 다루기 시작한 지점 이후의 문장은 다음 구간 것을 쓴다
+      const limit = Math.max(seg.b, nextSeg.sentences[0].start - 1);
+      list = list.filter(s => s.start < limit);
+    }
+    out.push(...list);
+  });
+  out.sort((x, y) => x.start - y.start);
+  const dedup = [];
+  for(const s of out){
+    const prev = dedup[dedup.length - 1];
+    if(prev && Math.abs(s.start - prev.start) < 20){
+      const p = norm(prev.english), c = norm(s.english);
+      if(p && c && (p === c || (c.length > 10 && p.includes(c)))) continue;          // 중복 → 건너뜀
+      if(p.length > 10 && c.includes(p)){ dedup[dedup.length - 1] = s; continue; }    // 더 완전한 문장으로 교체
+    }
+    dedup.push(s);
+  }
+  return dedup;
+}
+
+async function analyzeVideo(videoId, onStatus){
+  onStatus('영상 길이를 확인하고 있습니다...');
+  const dur = await getVideoDuration(videoId);
+  const results = [], failed = [];
+  if(dur > 0){
+    const n = Math.max(1, Math.ceil(dur / SEG_SEC));
+    const len = dur / n;
+    const ranges = Array.from({ length: n }, (_, i) => [Math.round(i * len), i === n - 1 ? Math.ceil(dur) : Math.round((i + 1) * len)]);
+    const label = `영상 길이 ${fmtTs(dur)} — ${n}개 구간으로 나눠 분석합니다`;
+    onStatus(`${label}... (0/${n} 완료)`);
+    const res = await runPool(ranges, r => analyzeVideoSegment(videoId, r[0], r[1]), 2,
+      (done, total) => onStatus(`${label}... (${done}/${total} 완료)`));
+    res.forEach((r, i) => {
+      if(r.ok) results.push(r.value);
+      else failed.push({ range: ranges[i], error: r.error });
+    });
+  }else{
+    // 길이를 알 수 없는 영상(임베드 차단 등): 끝을 만날 때까지 순서대로 진행
+    let empties = 0;
+    for(let a = 0; a < 4 * 3600; a += SEG_SEC){
+      onStatus(`${fmtTs(a)} ~ ${fmtTs(a + SEG_SEC)} 구간을 분석하고 있습니다... (영상 길이를 알 수 없어 끝까지 순서대로 진행)`);
+      try{
+        const seg = await analyzeVideoSegment(videoId, a, a + SEG_SEC);
+        results.push(seg);
+        if(seg.sentences.length) empties = 0;
+        else if(a > 0 && ++empties >= 2) break;
+      }catch(e){
+        if(a > 0 && e.status === 400) break;   // 시작 지점이 영상 끝을 넘음 = 영상 끝
+        if(a === 0) throw e;
+        failed.push({ range: [a, a + SEG_SEC], error: e });
+        if(failed.length >= 2) break;
+      }
+    }
+  }
+  if(!results.length) throw (failed[0] && failed[0].error) || new Error('문장을 추출하지 못했습니다.');
+  results.sort((x, y) => x.a - y.a);
+  return {
+    title: (results.find(r => r.title) || {}).title || '',
+    sentences: mergeSegments(results),
+    failed
+  };
+}
+
+// 자막 조각을 약 4,000자 단위 묶음으로 나눔 (가능하면 문장이 끝나는 조각에서 끊음)
+function batchTranscript(chunks){
+  const batches = [];
+  let cur = [], size = 0;
+  for(const c of chunks){
+    cur.push(c); size += c.text.length;
+    if(size >= 5000 || (size >= 3500 && /[.!?…»"]$/.test(c.text))){ batches.push(cur); cur = []; size = 0; }
+  }
+  if(cur.length){
+    if(batches.length && size < 600) batches[batches.length - 1].push(...cur);
+    else batches.push(cur);
+  }
+  return batches;
+}
+async function analyzeTranscriptBatch(chunks){
+  try{
+    const parsed = await callGeminiJson([{ text: transcriptPrompt(JSON.stringify(chunks)) }], RESPONSE_SCHEMA);
+    return { title: parsed.title || '', sentences: (parsed.sentences || []).filter(s => s && s.english) };
+  }catch(e){
+    if(e.truncated && chunks.length >= 8){
+      const mid = Math.floor(chunks.length / 2);
+      const left = await analyzeTranscriptBatch(chunks.slice(0, mid));
+      const right = await analyzeTranscriptBatch(chunks.slice(mid));
+      return { title: left.title || right.title, sentences: [...left.sentences, ...right.sentences] };
+    }
+    throw e;
+  }
+}
+async function analyzeTranscript(chunks, onStatus){
+  const batches = batchTranscript(chunks);
+  const label = `자막 ${chunks.length}조각을 ${batches.length}묶음으로 나눠 문장으로 정리합니다 (타임스탬프는 자막 그대로 사용)`;
+  onStatus(`${label}... (0/${batches.length} 완료)`);
+  const res = await runPool(batches, b => analyzeTranscriptBatch(b), 2,
+    (done, total) => onStatus(`${label}... (${done}/${total} 완료)`));
+  const ok = res.filter(r => r.ok);
+  if(!ok.length) throw res[0].error;
+  const failed = [];
+  res.forEach((r, i) => { if(!r.ok) failed.push({ range: [batches[i][0].start, batches[i][batches[i].length - 1].end], error: r.error }); });
+  return {
+    title: (ok.find(r => r.value.title) || { value: {} }).value.title || '',
+    sentences: ok.flatMap(r => r.value.sentences).map(s => ({ ...s, start: parseTs(s.start), end: parseTs(s.end) })),
+    failed
+  };
+}
+
 $('btnAnalyze').onclick = async () => {
   const url = $('inpUrl').value.trim();
   const videoId = extractVideoId(url);
   if(!videoId){ alert('올바른 YouTube 주소가 아닙니다.'); return; }
   const key = LS.get('es_apiKey', '');
   if(!key){ alert('먼저 설정에서 Gemini API 키를 입력해 주세요.'); showView('settings'); return; }
-  const model = LS.get('es_model', DEFAULT_MODELS[0]);
 
   const transcriptRaw = $('inpTranscript').value.trim();
   let transcriptChunks = null;
@@ -1032,50 +1309,24 @@ $('btnAnalyze').onclick = async () => {
   }
 
   $('btnAnalyze').disabled = true;
-  setAnalyzeStatus(transcriptChunks
-    ? '<span class="spinner"></span>자막 ' + transcriptChunks.length + '조각을 문장으로 정리하고 있습니다... (타임스탬프는 자막 그대로 사용)'
-    : '<span class="spinner"></span>Gemini가 영상을 분석하고 있습니다... (영상 길이에 따라 1~3분 걸릴 수 있어요)');
+  const onStatus = msg => setAnalyzeStatus('<span class="spinner"></span>' + escapeHtml(msg));
   try{
-    const parts = transcriptChunks
-      ? [{ text: transcriptPrompt(JSON.stringify(transcriptChunks)) }]
-      : [
-          { fileData: { fileUri: 'https://www.youtube.com/watch?v=' + videoId } },
-          { text: ANALYZE_PROMPT }
-        ];
-    const body = {
-      contents: [{ parts }],
-      generationConfig: {
-        responseMimeType: 'application/json',
-        responseSchema: RESPONSE_SCHEMA,
-        maxOutputTokens: 65536
-      }
-    };
-    const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key)}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body)
-    });
-    const data = await r.json();
-    if(!r.ok){
-      const msg = data.error && data.error.message ? data.error.message : ('HTTP ' + r.status);
-      throw new Error(msg);
-    }
-    const cand = data.candidates && data.candidates[0];
-    const text = cand && cand.content && cand.content.parts && cand.content.parts.map(p=>p.text||'').join('');
-    if(!text) throw new Error('모델 응답이 비어 있습니다. (finishReason: ' + (cand && cand.finishReason) + ')');
-    const parsed = JSON.parse(text);
-    if(!parsed.sentences || !parsed.sentences.length) throw new Error('문장을 추출하지 못했습니다.');
+    const result = transcriptChunks
+      ? await analyzeTranscript(transcriptChunks, onStatus)
+      : await analyzeVideo(videoId, onStatus);
+    if(!result.sentences.length) throw new Error('문장을 추출하지 못했습니다.');
 
     const lesson = {
       id: videoId + '_' + Date.now().toString(36),
       videoId,
-      title: parsed.title || url,
+      title: result.title || url,
       createdAt: new Date().toISOString(),
       normalized: true,
       fromTranscript: !!transcriptChunks,
-      sentences: parsed.sentences.map((s, i) => ({ id: i + 1, ...s, start: parseTs(s.start), end: parseTs(s.end) }))
+      sentences: result.sentences
     };
     normalizeSentences(lesson);
+    lesson.sentences.forEach((s, i) => { s.id = i + 1; });
     saveLesson(lesson);
     LS.set('es_deletedLinks', LS.get('es_deletedLinks', []).filter(v => v !== videoId));
     syncLinks();   // 새 링크를 공유 목록에 반영
@@ -1083,6 +1334,11 @@ $('btnAnalyze').onclick = async () => {
     $('inpUrl').value = '';
     $('inpTranscript').value = '';
     openStudy(lesson.id);
+    if(result.failed.length){
+      alert('일부 구간은 분석에 실패해 교재에서 빠져 있습니다:\n'
+        + result.failed.map(f => '· ' + fmtTs(f.range[0]) + ' ~ ' + fmtTs(f.range[1]) + ' — ' + f.error.message).join('\n')
+        + '\n\n잠시 후 다시 분석하면 해결되는 경우가 많습니다.');
+    }
   }catch(e){
     console.error(e);
     setAnalyzeStatus('⚠️ 분석 실패: ' + escapeHtml(e.message));
@@ -1427,16 +1683,26 @@ async function fetchGeminiTts(text, voice, mode){
       speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } }
     }
   };
-  const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key)}`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
-  });
-  const data = await r.json();
-  if(!r.ok) throw new Error(data.error && data.error.message ? data.error.message : 'HTTP ' + r.status);
-  const part = data.candidates && data.candidates[0] && data.candidates[0].content
-    && data.candidates[0].content.parts && data.candidates[0].content.parts.find(p => p.inlineData);
-  if(!part) throw new Error('음성이 생성되지 않았습니다.');
-  const rateMatch = (part.inlineData.mimeType || '').match(/rate=(\d+)/);
-  return pcm16ToWavBlob(part.inlineData.data, rateMatch ? parseInt(rateMatch[1]) : 24000);
+  // 기본 TTS 모델이 이 계정에서 거부되면(400/404) 이전 세대 모델로 한 번 더 시도
+  const candidates = model === DEFAULT_TTS_MODEL ? [model, LEGACY_TTS_MODEL] : [model];
+  let lastErr = null;
+  for(const m of candidates){
+    const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent?key=${encodeURIComponent(key)}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+    });
+    const data = await r.json();
+    if(!r.ok){
+      lastErr = new Error(data.error && data.error.message ? data.error.message : 'HTTP ' + r.status);
+      if(r.status === 400 || r.status === 404) continue;
+      throw lastErr;
+    }
+    const part = data.candidates && data.candidates[0] && data.candidates[0].content
+      && data.candidates[0].content.parts && data.candidates[0].content.parts.find(p => p.inlineData);
+    if(!part){ lastErr = new Error('음성이 생성되지 않았습니다.'); continue; }
+    const rateMatch = (part.inlineData.mimeType || '').match(/rate=(\d+)/);
+    return pcm16ToWavBlob(part.inlineData.data, rateMatch ? parseInt(rateMatch[1]) : 24000);
+  }
+  throw lastErr;
 }
 function ttsKeyForCurrent(){
   return LS.get('es_ttsModel', DEFAULT_TTS_MODEL) + '|' + $('selVoice').value + '|' + $('selTtsMode').value + '|' + curSent().english;
