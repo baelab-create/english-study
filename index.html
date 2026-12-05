@@ -605,7 +605,7 @@ $('btnReview').onclick = async () => {
     return;
   }
   const voice = $('selVoice').value, mode = $('selTtsMode').value;
-  const ttsKey = LS.get('es_ttsModel', DEFAULT_TTS_MODEL) + '|' + voice + '|' + mode + '|' + s.english;
+  const ttsKey = ttsModelKey() + '|' + voice + '|' + mode + '|' + s.english;
   const b = $('btnReview');
   try{
     let blob = await ttsCacheGet(ttsKey);
@@ -1858,23 +1858,35 @@ async function ttsCachePut(key, blob){
     await txDone(d.transaction('tts', 'readwrite').objectStore('tts').put(blob, key));
   }catch(e){}
 }
+// 3.8 이후 TTS 모델은 text를 '그대로 읽을 대본'으로만 취급한다 — 지시문을 text에 넣으면 지시문까지 소리 내어 읽는다.
+// 그래서 말투는 speechMetadata.style로 따로 보내고, 예전(preview) 모델에만 지시문 접두어 방식을 쓴다.
+const TTS_STYLE_TAGS = {
+  natural: 'natural, conversational American English, like talking to a friend',
+  slow: 'speaking a little slowly and clearly for a language learner, keeping natural linking and intonation',
+  expressive: 'expressive, with natural emotion, like a native speaker in a real conversation'
+};
+function isLegacyTtsModel(m){ return /tts-preview|preview-tts|gemini-2\./.test(m); }
+function ttsModelKey(){ return LS.get('es_ttsModel', DEFAULT_TTS_MODEL) + '#2'; }   // #2: 잘못 생성된 이전 캐시 무효화
 async function fetchGeminiTts(text, voice, mode){
   const key = LS.get('es_apiKey', '');
   if(!key) throw new Error('설정에서 API 키를 먼저 입력해 주세요.');
   const model = LS.get('es_ttsModel', DEFAULT_TTS_MODEL);
-  const body = {
-    contents: [{ parts: [{ text: TTS_STYLES[mode] + '\n' + text }] }],
-    generationConfig: {
-      responseModalities: ['AUDIO'],
-      speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } }
-    }
-  };
   // 기본 TTS 모델이 이 계정에서 거부되면(400/404) 이전 세대 모델로 한 번 더 시도
   const candidates = model === DEFAULT_TTS_MODEL ? [model, LEGACY_TTS_MODEL] : [model];
   let lastErr = null;
   for(const m of candidates){
-    const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent?key=${encodeURIComponent(key)}`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+    const part = isLegacyTtsModel(m)
+      ? { text: TTS_STYLES[mode] + '\n' + text }
+      : { text, speechMetadata: { style: TTS_STYLE_TAGS[mode] } };
+    const body = {
+      contents: [{ parts: [part] }],
+      generationConfig: {
+        responseModalities: ['AUDIO'],
+        speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } }
+      }
+    };
+    const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key }, body: JSON.stringify(body)
     });
     const data = await r.json();
     if(!r.ok){
@@ -1882,16 +1894,24 @@ async function fetchGeminiTts(text, voice, mode){
       if(r.status === 400 || r.status === 404) continue;
       throw lastErr;
     }
-    const part = data.candidates && data.candidates[0] && data.candidates[0].content
+    const out = data.candidates && data.candidates[0] && data.candidates[0].content
       && data.candidates[0].content.parts && data.candidates[0].content.parts.find(p => p.inlineData);
-    if(!part){ lastErr = new Error('음성이 생성되지 않았습니다.'); continue; }
-    const rateMatch = (part.inlineData.mimeType || '').match(/rate=(\d+)/);
-    return pcm16ToWavBlob(part.inlineData.data, rateMatch ? parseInt(rateMatch[1]) : 24000);
+    if(!out){ lastErr = new Error('음성이 생성되지 않았습니다.'); continue; }
+    const mime = out.inlineData.mimeType || '';
+    if(/wav/i.test(mime)){
+      // 새 모델은 헤더가 붙은 완성된 WAV를 준다 — 그대로 사용
+      const bin = atob(out.inlineData.data);
+      const bytes = new Uint8Array(bin.length);
+      for(let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      return new Blob([bytes], { type: 'audio/wav' });
+    }
+    const rateMatch = mime.match(/rate=(\d+)/);
+    return pcm16ToWavBlob(out.inlineData.data, rateMatch ? parseInt(rateMatch[1]) : 24000);
   }
   throw lastErr;
 }
 function ttsKeyForCurrent(){
-  return LS.get('es_ttsModel', DEFAULT_TTS_MODEL) + '|' + $('selVoice').value + '|' + $('selTtsMode').value + '|' + curSent().english;
+  return ttsModelKey() + '|' + $('selVoice').value + '|' + $('selTtsMode').value + '|' + curSent().english;
 }
 // 캐시에 이미 있는 AI 음성이면 파형을 미리 보여줌
 async function refreshAiWave(){
