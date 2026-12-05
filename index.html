@@ -152,6 +152,24 @@
     border-radius:10px; padding:8px 12px; margin-bottom:8px;
   }
   .note.pron{background:#eefaf4; border-color:#c9ecd9; color:#0e6b46;}
+  .gram-bar{display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:10px;}
+  .gram-bar button{font-size:13px; padding:8px 13px;}
+  .gram-bar .gram-hint{font-size:12px; color:var(--sub);}
+  .note.gram{background:#f7f2fd; border-color:#dfd2f4; color:#1b1b1b;}
+  .gram-sec{font-weight:800; font-size:13px; margin:12px 0 6px;}
+  .gram-sec:first-child{margin-top:0;}
+  .gram-chunk{display:grid; grid-template-columns:auto 1fr; gap:2px 8px; padding:6px 0; border-top:1px dashed #e2d8f3; align-items:baseline;}
+  .gram-chunk .role{font-size:11px; font-weight:800; color:#6b4fa3; background:#e9defa; border-radius:6px; padding:1px 7px; white-space:nowrap;}
+  .gram-chunk .fr{font-weight:700;}
+  .gram-chunk .ko{grid-column:2; font-size:13px;}
+  .gram-point{padding:7px 0; border-top:1px dashed #e2d8f3;}
+  .gram-point .t{font-weight:800;}
+  .gram-point .x{font-size:13.5px; margin-top:2px; white-space:pre-wrap;}
+  .gram-point .e{font-size:13px; margin-top:4px; padding-left:9px; border-left:3px solid #d9c9f2;}
+  .gram-point .e b{display:block; font-weight:700;}
+  .gram-lit{font-size:13.5px;}
+  .gram-foot{margin-top:10px; text-align:right;}
+  .gram-foot button{font-size:11.5px; padding:4px 9px;}
   .controls{display:flex; flex-wrap:wrap; gap:8px; margin-top:14px;}
   .adjust{display:flex; gap:6px; align-items:center; font-size:12.5px; color:var(--sub); flex-wrap:wrap; margin-top:10px;}
   .timecode{font-variant-numeric:tabular-nums; font-size:12.5px; color:var(--sub);}
@@ -343,6 +361,11 @@
       <div class="chips" id="sentVocab"></div>
       <div class="note" id="sentExpr" style="display:none;"></div>
       <div class="note pron" id="sentPron" style="display:none;"></div>
+      <div class="gram-bar">
+        <button id="btnGrammar">🔍 문법·구문 자세히 보기</button>
+        <span class="gram-hint" id="gramHint"></span>
+      </div>
+      <div class="note gram" id="sentGrammar" style="display:none;"></div>
 
       <div class="controls">
         <button class="primary" id="btnPlaySeg">▶ 원문 듣기</button>
@@ -1414,6 +1437,7 @@ function openStudy(id){
     lesson.normalized = true;
     saveLesson(lesson);
   }
+  lesson.sentences.forEach(x => { delete x._gramLoading; });   // 해설 생성 도중 저장된 임시 표시 제거
   curLesson = lesson;
   curIdx = Math.min(getProgress(id).idx || 0, lesson.sentences.length - 1);
   $('studyTitle').textContent = lesson.title;
@@ -1506,6 +1530,105 @@ function scheduleTimelineCheck(){
   }, 500);
 }
 
+// ---------- 문법·구문 해설 (문장별, 버튼을 누를 때 생성해서 교재에 저장) ----------
+const STUDY_LANG = { en: 'ENGLISH', ko: '영어' };
+const GRAMMAR_SCHEMA = {
+  type: "OBJECT",
+  properties: {
+    chunks: {
+      type: "ARRAY",
+      items: {
+        type: "OBJECT",
+        properties: { text: { type: "STRING" }, role: { type: "STRING" }, meaning: { type: "STRING" } },
+        required: ["text", "role", "meaning"]
+      }
+    },
+    points: {
+      type: "ARRAY",
+      items: {
+        type: "OBJECT",
+        properties: {
+          title: { type: "STRING" },
+          explanation: { type: "STRING" },
+          example: { type: "STRING" },
+          exampleKorean: { type: "STRING" }
+        },
+        required: ["title", "explanation"]
+      }
+    },
+    literal: { type: "STRING" }
+  },
+  required: ["chunks", "points", "literal"]
+};
+function grammarPrompt(s, prev, next){
+  return `You are a grammar tutor teaching ${STUDY_LANG.en} to a Korean learner (beginner to lower-intermediate).
+Explain the structure and grammar of ONE ${STUDY_LANG.en} sentence. Write every explanation in natural Korean.
+
+Sentence: ${JSON.stringify(s.english)}
+Korean translation already shown to the learner: ${JSON.stringify(s.korean || '')}
+${prev ? 'Previous sentence (context only): ' + JSON.stringify(prev.english) + '\n' : ''}${next ? 'Next sentence (context only): ' + JSON.stringify(next.english) + '\n' : ''}
+Return:
+- chunks: split the WHOLE sentence, in order, into meaningful sense groups (끊어 읽기 단위: 주어 / 동사구 / 목적어 / 전치사구 / 관계절 / 종속절 등). For each: "text" = that exact part of the sentence, "role" = a short Korean label of its grammatical role (예: 주어, 동사, 목적어, 관계절(que), 조건절, 부사구), "meaning" = Korean meaning of that part. Joined together, the "text" values must reproduce the sentence without omissions.
+- points: every grammar or syntax point a learner needs in order to understand THIS sentence — for example tense and mood (and why it is used here), relative or subordinate clauses, pronouns and what they refer to, word order or inversion, agreement, negation, special constructions, fixed expressions and idioms, contractions. For each: "title" = a short Korean name of the point, quoting the relevant words of the sentence; "explanation" = a clear Korean explanation of how it works in this sentence (2-4 sentences, concrete, no vague generalities); "example" = one NEW short, easy ${STUDY_LANG.en} sentence using the same point; "exampleKorean" = its Korean translation. Put the most important or most difficult point first. A short simple sentence may have 1-2 points; a long complex one usually has 3-6. Do not invent points that are not actually in the sentence.
+- literal: a word-order-faithful Korean 직역 that shows how the parts fit together (the natural translation is already shown separately).`;
+}
+function persistCurLesson(){ LS.set('es_lesson_' + curLesson.id, curLesson); }   // 목록 순서를 바꾸지 않고 저장
+function isLongSentence(s){ return String(s.english || '').trim().split(/\s+/).length >= 14; }
+
+function renderGrammar(){
+  const s = curSent();
+  const box = $('sentGrammar'), btn = $('btnGrammar'), hint = $('gramHint');
+  const g = s.grammar;
+  btn.disabled = !!s._gramLoading;
+  btn.innerHTML = s._gramLoading ? '<span class="spinner"></span>문법·구문 해설을 만드는 중...'
+    : g ? (s._gramHidden ? '🔍 문법·구문 해설 펼치기' : '🔍 문법·구문 해설 접기')
+    : '🔍 문법·구문 자세히 보기';
+  hint.textContent = (!g && !s._gramLoading && isLongSentence(s)) ? '긴 문장이에요 — 구조를 끊어서 살펴보세요' : '';
+  box.innerHTML = '';
+  box.style.display = (g && !s._gramHidden) ? 'block' : 'none';
+  if(!g || s._gramHidden) return;
+  let html = '';
+  if((g.chunks || []).length){
+    html += '<div class="gram-sec">✂️ 끊어 읽기 (문장 구조)</div>';
+    html += g.chunks.map(c => `<div class="gram-chunk"><span class="role">${escapeHtml(c.role)}</span><span class="fr">${escapeHtml(c.text)}</span><span class="ko">${escapeHtml(c.meaning)}</span></div>`).join('');
+  }
+  if((g.points || []).length){
+    html += '<div class="gram-sec">📐 문법·구문 포인트</div>';
+    html += g.points.map((p, i) => `<div class="gram-point"><div class="t">${i + 1}. ${escapeHtml(p.title)}</div><div class="x">${escapeHtml(p.explanation)}</div>`
+      + (p.example ? `<div class="e"><b>${escapeHtml(p.example)}</b>${escapeHtml(p.exampleKorean || '')}</div>` : '') + '</div>').join('');
+  }
+  if(g.literal) html += '<div class="gram-sec">🔤 직역</div><div class="gram-lit">' + escapeHtml(g.literal) + '</div>';
+  html += '<div class="gram-foot"><button class="ghost" id="btnGrammarRedo">↻ 해설 다시 만들기</button></div>';
+  box.innerHTML = html;
+  $('btnGrammarRedo').onclick = () => loadGrammar(true);
+}
+async function loadGrammar(force){
+  const s = curSent(), lesson = curLesson;
+  if(s._gramLoading) return;
+  if(s.grammar && !force){ s._gramHidden = !s._gramHidden; renderGrammar(); return; }
+  if(!LS.get('es_apiKey', '')){ alert('먼저 설정에서 Gemini API 키를 입력해 주세요.'); return; }
+  const i = lesson.sentences.indexOf(s);
+  s._gramLoading = true;
+  renderGrammar();
+  try{
+    const g = await callGeminiJson([{ text: grammarPrompt(s, lesson.sentences[i - 1], lesson.sentences[i + 1]) }], GRAMMAR_SCHEMA);
+    s.grammar = { chunks: g.chunks || [], points: g.points || [], literal: g.literal || '' };
+    s._gramHidden = false;
+  }catch(e){
+    console.error(e);
+    alert('문법·구문 해설을 만들지 못했습니다: ' + e.message);
+  }finally{
+    delete s._gramLoading;
+    if(curLesson === lesson){
+      persistCurLesson();
+      if(curSent() === s) renderGrammar();   // 그사이 다른 문장으로 넘어갔으면 화면은 건드리지 않음
+    }else{
+      LS.set('es_lesson_' + lesson.id, lesson);
+    }
+  }
+}
+$('btnGrammar').onclick = () => loadGrammar(false);
+
 function renderSentence(){
   const s = curSent();
   $('studyCounter').textContent = (curIdx + 1) + ' / ' + curLesson.sentences.length;
@@ -1525,6 +1648,7 @@ function renderSentence(){
   const pr = $('sentPron');
   pr.style.display = s.pronunciation ? 'block' : 'none';
   pr.textContent = s.pronunciation ? '🗣 ' + s.pronunciation : '';
+  renderGrammar();
   $('segTime').textContent = fmtTime(s.start) + ' → ' + fmtTime(s.end);
   updateReviewBtn();
   if(continuousMode){
